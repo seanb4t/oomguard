@@ -106,10 +106,16 @@ total_max_gb = 10    # all of them together: the biggest goes
 - **What counts.** A command run by Claude Code or Codex (`names`) with all its descendants, in
   whatever process group. A descendant that lost its parent is still recognised, by the environment
   variables agents set for their commands (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`).
-- **What doesn't.** The agent itself, anything in its own process group, and `never` rules. A command
-  that itself runs an agent is left alone too; the commands of that inner agent count.
-- **The agent is told.** If the command's stderr is a file, as in Claude Code, the reason is written
-  there, so the agent sees more than a failed command.
+- **What doesn't.** Agents themselves, the shells they run in, and `never` rules. Whatever shares a
+  process group with an agent, such as an MCP server or `claude -p ... | big-job`, is killed process
+  by process so that the agent survives.
+- **The agent is told.** Claude Code sends a command's stderr to a file, so the reason is written
+  there. Codex reads a pipe; give it this hook in `~/.codex/hooks.json` and trust it in `/hooks`:
+
+  ```json
+  {"hooks": {"PostToolUse": [{"matcher": "^Bash$", "hooks": [
+    {"type": "command", "command": "/opt/homebrew/bin/oomguard codex-hook", "timeout": 5}]}]}}
+  ```
 
 Usage is sampled once a second, so a job can pass its limit briefly. Without `only`, the limits work
 alongside the system-wide triggers.

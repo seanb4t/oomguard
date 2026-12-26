@@ -23,6 +23,7 @@ Commands:
             The kernel kills it the moment it passes the cap. Per process: children
             are not capped unless they are started through `oomguard exec` too.
   config    Validate the config file and print the effective settings
+  codex-hook  A PostToolUse hook for Codex: tells it when oomguard killed its command
   version   Print the version
 
 Options:
@@ -228,6 +229,9 @@ case "config":
     jetsam_band:               \(config.jetsamBand == 0 ? "unchanged" : String(config.jetsamBand))
     hooks:                     \([("on_warn", config.onWarn), ("on_agent_job", config.onAgentJob), ("pre_kill", config.preKill), ("post_kill", config.postKill)].filter { !$0.1.isEmpty }.map { $0.0 })
     """)
+
+case "codex-hook":
+    if let answer = KillNotes.answer(hookInput: FileHandle.standardInput.readDataToEndOfFile()) { print(answer) }
 
 case "version":
     print(version)

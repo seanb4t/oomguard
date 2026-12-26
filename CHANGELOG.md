@@ -4,7 +4,8 @@
 
 - `agents.job_max_gb` and `agents.total_max_gb` limit what coding agents start, whatever the rest of
   the Mac is doing; `agents.only` turns every other trigger off. Orphans are recognised by their
-  environment, and the reason for a kill is written to the command's output.
+  environment, and the agent is told why: in the command's output for Claude Code, through
+  `oomguard codex-hook` for Codex.
 
 ## 0.2.1 (2026-10-25)
 

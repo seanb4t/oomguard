@@ -43,6 +43,8 @@ public struct Launch: Sendable {
     public var executable = ""
     /// Its environment has a variable that coding agents set for the commands they run.
     public var markedByAgent = false
+    /// Codex's id for the tool call that ran the command.
+    public var toolCall: String?
 
     static let agentVariables: Set<String> = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX"]
 }
@@ -70,6 +72,13 @@ public enum System {
         return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info : nil
     }
 
+    /// Whether `target`, a process or (negative) a process group, still runs. Zombies do not count:
+    /// `kill` accepts them until their parent, perhaps the agent, collects them.
+    static func alive(_ target: Int32) -> Bool {
+        if target < 0 { return kill(target, 0) == 0 }
+        return bsdInfo(target).map { $0.pbi_status != UInt32(SZOMB) } ?? false
+    }
+
     static func name(_ info: proc_bsdinfo) -> String {
         var copy = info
         let long = withUnsafeBytes(of: &copy.pbi_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
@@ -95,9 +104,10 @@ public enum System {
 
     static func launch(_ pid: Int32) -> Launch {
         let start = startStrings(pid)
-        return Launch(executable: start.arguments.first ?? "", markedByAgent: start.environment.contains { entry in
-            Launch.agentVariables.contains(String(entry.prefix { $0 != "=" }))
-        })
+        return Launch(
+            executable: start.arguments.first ?? "",
+            markedByAgent: start.environment.contains { entry in Launch.agentVariables.contains(String(entry.prefix { $0 != "=" })) },
+            toolCall: start.environment.first { $0.hasPrefix("CODEX_TOOL_CALL_ID=") }.map { String($0.drop { $0 != "=" }.dropFirst()) })
     }
 
     static func startStrings(_ pid: Int32) -> (arguments: [String], environment: [String]) {

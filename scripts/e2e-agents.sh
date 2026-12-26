@@ -7,7 +7,9 @@
 #   1. a job over job_max_gb is killed with workers in other groups, and its output says why
 #   2. an orphan that only its environment ties to an agent is killed, for Claude Code and Codex
 #   3. two jobs under job_max_gb but over total_max_gb together: one is killed
-#   4. a bigger process that no agent started is never touched
+#   4. a job in the same process group as an agent is killed, the agent and its shell are not
+#   5. a Codex tool call that was killed is explained to Codex's hook
+#   6. a bigger process that no agent started is never touched
 set -euo pipefail
 
 OOMGUARD=${OOMGUARD:-$(cd "$(dirname "$0")/.." && pwd)/.build/debug/oomguard}
@@ -58,11 +60,29 @@ sleep 1
 gone workers || fail "a job over its limit survived, or part of it did"
 grep -q "\[oomguard\] killed this command: agent job over 0.35GB" "$WORK/workers.log" || fail "the job's output does not say why it was killed"
 
+# As in `claude -p ... | big-job`: no job control, so the shell, the inner agent and the job share a
+# group (not the guard's own, which it always skips).
+cat > "$WORK/pipeline.sh" <<EOF2
+bash -c 'exec -a claude sleep 20' & inner=\$!
+"$POOL" beside 1 450
+kill -0 \$inner && kill \$inner && echo "shell and agent outlived the job"
+EOF2
+/usr/bin/perl -e 'setpgrp; exec @ARGV' bash -c 'exec -a claude bash -c "bash \"$1\"; exit 0"' _ "$WORK/pipeline.sh" > "$WORK/pipeline.out" 2>/dev/null &
+sleep 1
+gone beside || fail "a job in an agent's process group survived"
+sleep 0.5
+grep -q "outlived" "$WORK/pipeline.out" || fail "the agent or its shell died with the job"
+
 for marker in CLAUDECODE=1 CODEX_THREAD_ID=x; do
     detach "$marker" /usr/bin/perl -e "$DETACH" "$POOL" orphan 1 450
     sleep 0.5
     gone orphan || fail "an orphan with $marker survived"
 done
+
+detach CODEX_THREAD_ID=x CODEX_TOOL_CALL_ID=call_e2e /usr/bin/perl -e "$DETACH" "$POOL" codex 1 450
+sleep 0.5
+gone codex || fail "a Codex job survived"
+echo '{"tool_use_id":"call_e2e"}' | "$OOMGUARD" codex-hook | grep -q "additionalContext.*over 0.35GB" || fail "Codex is not told why"
 
 detach CLAUDECODE=1 /usr/bin/perl -e "$DETACH" "$POOL" first 1 280
 detach CLAUDECODE=1 /usr/bin/perl -e "$DETACH" "$POOL" second 1 300
@@ -71,6 +91,6 @@ running first || fail "the smaller job was killed too"
 grep -q "KILL .*agent jobs use .* together, over 0.5GB" "$WORK/guard.log" || fail "the total limit is not in the log"
 
 running bystander || fail "a process no agent started was killed"
-[ "$(grep -c KILL "$WORK/guard.log")" = 4 ] || fail "expected 4 kills"
-echo "PASS: job limit with workers in three groups, reason in the job's output, Claude Code and Codex"
-echo "      orphans, total limit, and a bigger process that no agent started was left alone"
+[ "$(grep -c KILL "$WORK/guard.log")" = 6 ] || fail "expected 6 kills"
+echo "PASS: job limit with workers in three groups, a job beside an agent, orphans, total limit, reasons"
+echo "      for Claude Code and Codex, and a bigger process that no agent started was left alone"

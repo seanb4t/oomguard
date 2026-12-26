@@ -1,4 +1,5 @@
 import Darwin
+import Foundation
 import Testing
 @testable import OOMGuardCore
 
@@ -78,7 +79,6 @@ func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB:
 /// processes at once. macOS killed 3,400 idle daemons and suspended apps, but no worker.
 let session: [ProcessInfoRecord] = [
     proc(300, ppid: 50, pgid: 300, "claude", gb: 0.2),
-    proc(301, ppid: 300, pgid: 300, "node", gb: 9),                 // MCP server in the agent's own group
     proc(400, ppid: 300, pgid: 400, "zsh"),
     proc(401, ppid: 400, pgid: 400, "bash"),
     proc(50, ppid: 1, pgid: 50, "Claude", gb: 1),
@@ -103,7 +103,7 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
 @Test func aCommandIncludesDescendantsInOtherGroups() throws {
     let processes = session + [proc(500, ppid: 401, pgid: 500, "worker", gb: 3), proc(501, ppid: 500, pgid: 501, "worker", gb: 3)]
     let job = try #require(agentJobs(processes).first)
-    #expect(job.groups == [400, 500, 501])
+    #expect(job.targets == [-501, -500, -400])
     #expect(job.bytes > 22 * GB)
 }
 
@@ -117,7 +117,7 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
         proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
         proc(401, ppid: 400, pgid: 400, "codex", gb: 8), proc(402, ppid: 401, pgid: 402, "make", gb: 2),
     ]
-    #expect(agentJobs(nested, marked: [400, 401, 402]).map(\.pgid) == [402])
+    #expect(agentJobs(nested, marked: [400, 401, 402]).map(\.targets) == [[-402]])
 }
 
 @Test func neverRulesApplyToAgentJobs() {
@@ -134,8 +134,39 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
     #expect(strings.environment.contains { $0.hasPrefix("PATH=") })
 }
 
-@Test func aHelperOfTheAgentsOwnServerNeverDragsTheAgentIn() {
+@Test func whatSharesAGroupWithAnAgentIsKilledByProcess() {
+    // `claude -p ... | big-job`, run by an outer agent: neither agent nor the shell may be hit.
+    let pipeline = [
+        proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+        proc(401, ppid: 400, pgid: 400, "claude"), proc(402, ppid: 400, pgid: 400, "big-job", gb: 8),
+        proc(403, ppid: 402, pgid: 400, "worker", gb: 4),
+    ]
+    let jobs = agentJobs(pipeline)
+    #expect(jobs.map(\.targets) == [[402, 403]])
+    #expect(jobs.map(\.pgid) == [402])  // never the agent's group, not even in the log or the hooks
+}
+
+@Test func anAgentsServerAndItsHelperAreOneJobWithoutTheAgent() {
     // The MCP server (301) shares the agent's group; its runaway helper has a group of its own.
-    let processes = session.filter { $0.pgid != 400 } + [proc(302, ppid: 301, pgid: 302, "indexer", gb: 40)]
-    #expect(agentJobs(processes).map(\.groups) == [[302]])
+    let processes = session.filter { $0.pgid != 400 }
+        + [proc(301, ppid: 300, pgid: 300, "node"), proc(302, ppid: 301, pgid: 302, "indexer", gb: 40)]
+    #expect(agentJobs(processes).map(\.targets) == [[-302, 301]])
+}
+
+@Test func aPipelineTypedByTheUserIsNotAnAgentJob() {
+    let typed = [
+        proc(200, ppid: 1, pgid: 200, "zsh"), proc(300, ppid: 200, pgid: 300, "claude"),
+        proc(301, ppid: 200, pgid: 300, "big-job", gb: 8),
+    ]
+    #expect(agentJobs(typed).isEmpty)
+}
+
+@Test func killNotesReachOnlyTheToolCallThatWasKilled() throws {
+    let id = "call_test\(getpid())"
+    KillNotes.leave("too big", toolCall: id)
+    #expect(KillNotes.answer(hookInput: Data(#"{"tool_use_id":"call_other"}"#.utf8)) == nil)
+    let input = Data(#"{"tool_use_id":"\#(id)"}"#.utf8)
+    #expect(try #require(KillNotes.answer(hookInput: input)).contains(#""additionalContext":"too big""#))
+    #expect(KillNotes.answer(hookInput: input) == nil)  // told once
+    #expect(KillNotes.path("../../etc/passwd") == nil)
 }

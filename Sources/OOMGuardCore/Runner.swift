@@ -119,7 +119,7 @@ public final class Runner {
                 waitForExit(job, seconds: config.termSeconds)
             }
         }
-        tellCommandOutput(job, reasons: reasons)
+        tellAgent(job, reasons: reasons)
         signal(job, SIGKILL)
         waitForExit(job, seconds: 10)
         if alive(job) { log("group \(job.pgid) still has processes 10s after SIGKILL") }
@@ -132,21 +132,25 @@ public final class Runner {
         while Date() < deadline, alive(job) { Thread.sleep(forTimeInterval: 0.1) }
     }
 
-    func signal(_ job: Job, _ number: Int32) { for pgid in job.groups { Darwin.killpg(pgid, number) } }
+    func targets(_ job: Job) -> [Int32] { job.targets.isEmpty ? [-job.pgid] : job.targets }
 
-    func alive(_ job: Job) -> Bool { job.groups.contains { Darwin.killpg($0, 0) == 0 } }
+    func signal(_ job: Job, _ number: Int32) { for target in targets(job) { Darwin.kill(target, number) } }
 
-    /// Leaves the reason in the command's own output, where the agent that ran it will look.
-    /// Without it the agent only sees a failed command and may well run it again. Claude
-    /// Code sends a command's output to a file; this does nothing for a pipe or a terminal.
-    func tellCommandOutput(_ job: Job, reasons: String) {
-        guard job.startedByAgent || job.agent != nil, let path = System.standardErrorFile(job.pgid) else { return }
+    func alive(_ job: Job) -> Bool { targets(job).contains(where: System.alive) }
+
+    /// Tells the agent why its command died, or it only sees a failed command and may well run it
+    /// again. Claude Code sends a command's output to a file, so the reason goes there. Codex reads
+    /// a pipe, so the reason is left for `oomguard codex-hook`.
+    func tellAgent(_ job: Job, reasons: String) {
+        guard job.startedByAgent || job.agent != nil else { return }
+        let message = "[oomguard] killed this command: \(reasons). It used \(gb(job.bytes)) in \(job.processes) processes, "
+            + "most of it in: \(job.command.prefix(160)). Do not rerun it as is; use fewer parallel workers or less memory."
+        if let toolCall = job.toolCall { KillNotes.leave(message, toolCall: toolCall) }
+        guard let path = System.standardErrorFile(job.pgid) else { return }
         let fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW)
         guard fd >= 0 else { return }
         defer { close(fd) }
-        let message = "\n[oomguard] killed this command: \(reasons). It used \(gb(job.bytes)) in \(job.processes) processes, "
-            + "most of it in: \(job.command.prefix(160)). Do not rerun it as is; use fewer parallel workers or less memory.\n"
-        _ = message.withCString { write(fd, $0, strlen($0)) }
+        _ = "\n\(message)\n".withCString { write(fd, $0, strlen($0)) }
     }
 
     // MARK: agents

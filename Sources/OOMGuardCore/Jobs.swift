@@ -18,12 +18,13 @@ public struct Job: Equatable, Sendable {
     public let command: String
     public var tier: Tier
     public var agent: Agent?
-    /// Every process group of an agent's command, which may have started more than one; the
-    /// system-wide triggers only ever deal in single groups.
-    public var otherGroups: [Int32] = []
+    /// What to signal, as `kill` takes it: a negative number is a process group, a positive one a
+    /// single process that shares its group with an agent. Empty means the group `pgid`.
+    public var targets: [Int32] = []
     /// Found by `startedByAgents`, which does not resolve `agent`: an orphan's is unknown.
     public var startedByAgent = false
-    var groups: [Int32] { [pgid] + otherGroups }
+    /// The Codex tool call that ran this job, if one did.
+    public var toolCall: String?
 
     /// Kill order, like oom_score_adj collapsed to three bands.
     public enum Tier: Int, Comparable, Sendable {
@@ -83,48 +84,57 @@ public enum Jobs {
     ///
     /// A command is a child of an agent together with all its descendants. Descendants that lost
     /// their parent are recognised by the environment variables agents set for the commands they
-    /// run, and count as one job per process group. A group that contains an agent is left alone.
+    /// run, and count as one job per process group. Agents, and the shells they run in, are never
+    /// part of a job; whatever shares a process group with them is taken process by process.
     public static func startedByAgents(
         processes: [ProcessInfoRecord], ownPgid: Int32, rules: Rules, names: [String],
         launch: (ProcessInfoRecord) -> Launch, arguments: (Int32) -> [String]
     ) -> [Job] {
         let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
-        var agents: [Int32: String] = [:]
-        for p in processes {
+        let agents = Set(processes.filter { p in
             let executable = (launch(p).executable as NSString).lastPathComponent
-            agents[p.pid] = names.first { $0 == p.name || $0 == executable }
-        }
-        /// The ancestor (or self) that an agent started directly.
-        func command(of process: ProcessInfoRecord) -> ProcessInfoRecord? {
-            var current = process
-            for _ in 0..<64 {
-                if agents[current.ppid] != nil { return current }
-                guard let parent = byPid[current.ppid], parent.pid > 1 else { return nil }
-                current = parent
+            return names.contains { $0 == p.name || $0 == executable }
+        }.map(\.pid))
+        func ancestors(_ process: ProcessInfoRecord) -> [ProcessInfoRecord] {
+            var chain: [ProcessInfoRecord] = []
+            var next = byPid[process.ppid]
+            while let parent = next, parent.pid > 1, chain.count < 64 {
+                chain.append(parent)
+                next = byPid[parent.ppid]
             }
-            return nil
+            return chain
         }
-        var commands: [Int32: [ProcessInfoRecord]] = [:]
+        var spared = agents
+        for pid in agents { spared.formUnion(ancestors(byPid[pid]!).map(\.pid)) }
+        /// The process, among this one and its ancestors, that an agent started directly.
+        func command(of process: ProcessInfoRecord) -> Int32? {
+            ([process] + ancestors(process)).first { agents.contains($0.ppid) }?.pid
+        }
+        var commands: [Int32: (members: [ProcessInfoRecord], targets: [Int32])] = [:]
+        func add(_ members: [ProcessInfoRecord], leader: ProcessInfoRecord, target: Int32) {
+            guard let root = members.lazy.compactMap(command(of:)).first
+                ?? (members.contains { launch($0).markedByAgent } ? abs(target) : nil),
+                rules.tier(leader: leader.name, command: arguments(leader.pid).joined(separator: " ")) != nil else { return }
+            commands[root, default: ([], [])].members += members
+            commands[root]!.targets.append(target)
+        }
         for (pgid, group) in Dictionary(grouping: processes, by: \.pgid) where pgid > 1 && pgid != ownPgid {
-            guard !group.contains(where: { agents[$0.pid] != nil }) else { continue }
-            let root = group.lazy.compactMap(command(of:)).first?.pid
-            guard root != nil || group.contains(where: { launch($0).markedByAgent }) else { continue }
-            let leader = group.first { $0.pid == pgid } ?? group[0]
-            guard rules.tier(leader: leader.name, command: arguments(leader.pid).joined(separator: " ")) != nil else { continue }
-            commands[root ?? pgid, default: []] += group
+            if group.contains(where: { spared.contains($0.pid) }) {
+                for p in group where !spared.contains(p.pid) { add([p], leader: p, target: p.pid) }
+            } else {
+                add(group, leader: group.first { $0.pid == pgid } ?? group[0], target: -pgid)
+            }
         }
-        return commands.map { root, members in
+        return commands.map { root, job in
             // An agent wraps commands in a long shell line; the biggest process says more.
-            let biggest = members.max { $0.footprint < $1.footprint }!
+            let biggest = job.members.max { $0.footprint < $1.footprint }!
+            let main = job.members.first { $0.pid == root } ?? biggest
             let argv = arguments(biggest.pid)
-            // The root may be in the agent's own group, which must never be signalled.
-            let main = members.first { $0.pid == root }?.pgid ?? biggest.pgid
-            var job = Job(pgid: main, bytes: members.reduce(0) { $0 + $1.footprint }, processes: members.count,
-                          leader: biggest.name, command: argv.isEmpty ? biggest.name : argv.joined(separator: " "),
-                          tier: .normal, agent: nil)
-            job.otherGroups = Set(members.map(\.pgid)).subtracting([main]).sorted()
-            job.startedByAgent = true
-            return job
+            return Job(pgid: job.targets.contains(-main.pgid) ? main.pgid : main.pid,
+                       bytes: job.members.reduce(0) { $0 + $1.footprint }, processes: job.members.count,
+                       leader: biggest.name, command: argv.isEmpty ? biggest.name : argv.joined(separator: " "),
+                       tier: .normal, agent: nil, targets: job.targets.sorted(), startedByAgent: true,
+                       toolCall: job.members.compactMap { launch($0).toolCall }.first)
         }.sorted { $0.bytes > $1.bytes }
     }
 
