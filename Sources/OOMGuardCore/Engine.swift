@@ -67,7 +67,21 @@ public struct Engine: Sendable {
         let tripped: (Sample) -> Bool
     }
 
+    /// The kill that the agent limits call for, given the agents' jobs, biggest first. They count
+    /// what agents use, not how full the Mac is, so they act before memory is tight.
+    public func overAgentLimit(_ jobs: [Job]) -> Action? {
+        guard let biggest = jobs.first else { return nil }
+        func over(_ bytes: UInt64, _ limitGB: Double) -> Bool { limitGB > 0 && Double(bytes) > limitGB * 1_073_741_824 }
+        if over(biggest.bytes, config.agentJobMaxGB) {
+            return .kill(biggest, reasons: "agent job over \(config.agentJobMaxGB)GB", immediate: false)
+        }
+        let total = jobs.reduce(0) { $0 + $1.bytes }
+        guard over(total, config.agentTotalMaxGB) else { return nil }
+        return .kill(biggest, reasons: "agent jobs use \(gb(total)) together, over \(config.agentTotalMaxGB)GB", immediate: false)
+    }
+
     var arms: [Arm] {
+        if config.agentsOnly { return [] }
         let gb = 1_073_741_824.0
         var arms = [
             Arm(name: "occupancy >= \(percent(config.killOccupancyNow))", strikesNeeded: 1) { $0.tight && $0.signals.occupancy >= config.killOccupancyNow },
@@ -86,6 +100,7 @@ public struct Engine: Sendable {
     }
 
     func warnReasons(_ s: Sample) -> [String] {
+        if config.agentsOnly { return [] }
         let warnHeadroom = config.warnHeadroomGB > 0 ? config.warnHeadroomGB * 1_073_741_824 : Double(s.signals.ram)
         var reasons: [String] = []
         if s.tight && s.signals.occupancy >= config.warnOccupancy { reasons.append("compressor \(percent(s.signals.occupancy)) full") }
@@ -118,7 +133,7 @@ public struct Engine: Sendable {
         }
         let reasons = warnReasons(sample)
         let elevated = !fired.isEmpty || !reasons.isEmpty || signals.pressure > .normal || signals.occupancy >= 0.3
-        let top = elevated ? victim() : nil
+        let top = elevated && !config.agentsOnly ? victim() : nil
 
         if !fired.isEmpty {
             strikes.removeAll()

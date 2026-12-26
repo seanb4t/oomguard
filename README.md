@@ -91,6 +91,29 @@ and is not inherited, so a worker pool needs each worker started this way.
 Two other things that matter more than any killer: keep free disk space above your RAM size
 (it is your swap ceiling), and limit worker counts to what the machine can hold.
 
+## Limit only what coding agents start
+
+The triggers above ask whether the Mac is running out of memory. You can also give coding agents a
+memory budget and leave everything else alone:
+
+```toml
+[agents]
+only = true          # nothing but agent jobs is ever killed; the system-wide triggers are off
+job_max_gb = 6       # one command an agent started, with everything it started
+total_max_gb = 10    # all of them together: the biggest goes
+```
+
+- **What counts.** A command run by Claude Code or Codex (`names`) with all its descendants, in
+  whatever process group. A descendant that lost its parent is still recognised, by the environment
+  variables agents set for their commands (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`).
+- **What doesn't.** The agent itself, anything in its own process group, and `never` rules. A command
+  that itself runs an agent is left alone too; the commands of that inner agent count.
+- **The agent is told.** If the command's stderr is a file, as in Claude Code, the reason is written
+  there, so the agent sees more than a failed command.
+
+Usage is sampled once a second, so a job can pass its limit briefly. Without `only`, the limits work
+alongside the system-wide triggers.
+
 ## Configure
 
 Optional, at `~/.config/oomguard/config.toml`. Every key and its default is in

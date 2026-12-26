@@ -18,6 +18,12 @@ public struct Job: Equatable, Sendable {
     public let command: String
     public var tier: Tier
     public var agent: Agent?
+    /// Every process group of an agent's command, which may have started more than one; the
+    /// system-wide triggers only ever deal in single groups.
+    public var otherGroups: [Int32] = []
+    /// Found by `startedByAgents`, which does not resolve `agent`: an orphan's is unknown.
+    public var startedByAgent = false
+    var groups: [Int32] { [pgid] + otherGroups }
 
     /// Kill order, like oom_score_adj collapsed to three bands.
     public enum Tier: Int, Comparable, Sendable {
@@ -71,6 +77,55 @@ public enum Jobs {
                             command: command, tier: tier, agent: nil))
         }
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
+    }
+
+    /// Everything coding agents started, one job per command, biggest first.
+    ///
+    /// A command is a child of an agent together with all its descendants. Descendants that lost
+    /// their parent are recognised by the environment variables agents set for the commands they
+    /// run, and count as one job per process group. A group that contains an agent is left alone.
+    public static func startedByAgents(
+        processes: [ProcessInfoRecord], ownPgid: Int32, rules: Rules, names: [String],
+        launch: (ProcessInfoRecord) -> Launch, arguments: (Int32) -> [String]
+    ) -> [Job] {
+        let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        var agents: [Int32: String] = [:]
+        for p in processes {
+            let executable = (launch(p).executable as NSString).lastPathComponent
+            agents[p.pid] = names.first { $0 == p.name || $0 == executable }
+        }
+        /// The ancestor (or self) that an agent started directly.
+        func command(of process: ProcessInfoRecord) -> ProcessInfoRecord? {
+            var current = process
+            for _ in 0..<64 {
+                if agents[current.ppid] != nil { return current }
+                guard let parent = byPid[current.ppid], parent.pid > 1 else { return nil }
+                current = parent
+            }
+            return nil
+        }
+        var commands: [Int32: [ProcessInfoRecord]] = [:]
+        for (pgid, group) in Dictionary(grouping: processes, by: \.pgid) where pgid > 1 && pgid != ownPgid {
+            guard !group.contains(where: { agents[$0.pid] != nil }) else { continue }
+            let root = group.lazy.compactMap(command(of:)).first?.pid
+            guard root != nil || group.contains(where: { launch($0).markedByAgent }) else { continue }
+            let leader = group.first { $0.pid == pgid } ?? group[0]
+            guard rules.tier(leader: leader.name, command: arguments(leader.pid).joined(separator: " ")) != nil else { continue }
+            commands[root ?? pgid, default: []] += group
+        }
+        return commands.map { root, members in
+            // An agent wraps commands in a long shell line; the biggest process says more.
+            let biggest = members.max { $0.footprint < $1.footprint }!
+            let argv = arguments(biggest.pid)
+            // The root may be in the agent's own group, which must never be signalled.
+            let main = members.first { $0.pid == root }?.pgid ?? biggest.pgid
+            var job = Job(pgid: main, bytes: members.reduce(0) { $0 + $1.footprint }, processes: members.count,
+                          leader: biggest.name, command: argv.isEmpty ? biggest.name : argv.joined(separator: " "),
+                          tier: .normal, agent: nil)
+            job.otherGroups = Set(members.map(\.pgid)).subtracting([main]).sorted()
+            job.startedByAgent = true
+            return job
+        }.sorted { $0.bytes > $1.bytes }
     }
 
     /// The nearest ancestor of the job's leader that is a coding agent.

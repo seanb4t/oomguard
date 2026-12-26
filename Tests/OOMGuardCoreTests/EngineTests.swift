@@ -172,3 +172,33 @@ func simulate(_ config: Config = Config(), seconds: Int, victim: Job? = job(), _
     }
     #expect(try #require(outcome.kills.first).time == 4)
 }
+
+// MARK: agent limits
+
+func victim(_ sizes: [Double], jobMax: Double = 6, totalMax: Double = 10) -> Int32? {
+    var config = Config()
+    config.agentJobMaxGB = jobMax
+    config.agentTotalMaxGB = totalMax
+    let jobs = sizes.enumerated().map { job(Int32($0.offset), gb: $0.element) }
+    guard case .kill(let job, _, _)? = Engine(config: config).overAgentLimit(jobs) else { return nil }
+    return job.pgid
+}
+
+@Test func agentLimitsKillTheBiggestJobOnlyWhenPassed() {
+    #expect(victim([6.1]) == 0)
+    #expect(victim([6, 4]) == nil)     // exactly at both limits
+    #expect(victim([4, 3.5, 3]) == 0)  // no job is over 6GB, together they pass 10GB
+    #expect(victim([]) == nil)
+    #expect(victim([50], jobMax: 0, totalMax: 0) == nil)
+    #expect(victim([50], jobMax: 0) == 0)
+}
+
+@Test func agentsOnlySilencesEverySystemWideTrigger() {
+    var config = Config()
+    config.agentsOnly = true
+    config.agentJobMaxGB = 6
+    let outcome = simulate(config, seconds: 60) { t in reading(t, occupancy: 0.97, pressure: .critical, headroomGB: 1) }
+    #expect(outcome.kills.isEmpty)
+    #expect(outcome.warns == 0)
+    #expect(outcome.victimLookups == 0)
+}

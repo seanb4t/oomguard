@@ -34,6 +34,17 @@ public struct ProcessInfoRecord: Sendable {
     public let tty: String?
     /// phys_footprint: Activity Monitor's "Memory", including compressed and swapped pages.
     public let footprint: UInt64
+    /// Start time in microseconds: with the pid and the name, identifies one program run.
+    public var started: UInt64 = 0
+}
+
+/// What a process was started with, as far as agent jobs need it.
+public struct Launch: Sendable {
+    public var executable = ""
+    /// Its environment has a variable that coding agents set for the commands they run.
+    public var markedByAgent = false
+
+    static let agentVariables: Set<String> = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX"]
 }
 
 public enum System {
@@ -48,7 +59,8 @@ public enum System {
             guard pid > 0, let info = bsdInfo(pid), info.pbi_uid == uid else { return nil }
             return ProcessInfoRecord(
                 pid: pid, ppid: Int32(info.pbi_ppid), pgid: Int32(info.pbi_pgid), uid: info.pbi_uid,
-                name: name(info), tty: ttyName(info.e_tdev), footprint: footprint(pid))
+                name: name(info), tty: ttyName(info.e_tdev), footprint: footprint(pid),
+                started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
         }
     }
 
@@ -79,24 +91,45 @@ public enum System {
     }
 
     /// argv of `pid`, via KERN_PROCARGS2. Empty if unreadable.
-    public static func arguments(_ pid: Int32) -> [String] {
+    public static func arguments(_ pid: Int32) -> [String] { startStrings(pid).arguments }
+
+    static func launch(_ pid: Int32) -> Launch {
+        let start = startStrings(pid)
+        return Launch(executable: start.arguments.first ?? "", markedByAgent: start.environment.contains { entry in
+            Launch.agentVariables.contains(String(entry.prefix { $0 != "=" }))
+        })
+    }
+
+    static func startStrings(_ pid: Int32) -> (arguments: [String], environment: [String]) {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return ([], []) }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return [] }
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return ([], []) }
         let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
         var index = MemoryLayout<Int32>.size
         while index < size, buffer[index] != 0 { index += 1 }  // executable path
         while index < size, buffer[index] == 0 { index += 1 }  // padding
-        var args: [String] = []
-        while args.count < argc, index < size {
+        func next() -> String {
             let start = index
             while index < size, buffer[index] != 0 { index += 1 }
-            args.append(String(decoding: buffer[start..<index], as: UTF8.self))
-            index += 1
+            defer { index += 1 }
+            return String(decoding: buffer[start..<index], as: UTF8.self)
         }
-        return args
+        var args: [String] = []
+        while args.count < argc, index < size { args.append(next()) }
+        var environment: [String] = []
+        while index < size, buffer[index] != 0 { environment.append(next()) }
+        return (args, environment)
+    }
+
+    /// The regular file that `pid` has open as standard error, if it is one.
+    static func standardErrorFile(_ pid: Int32) -> String? {
+        var info = vnode_fdinfowithpath()
+        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        guard proc_pidfdinfo(pid, STDERR_FILENO, PROC_PIDFDVNODEPATHINFO, &info, size) == size,
+              info.pvip.vip_vi.vi_stat.vst_mode & S_IFMT == S_IFREG else { return nil }
+        return withUnsafeBytes(of: &info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 }
 

@@ -58,6 +58,12 @@ public struct Config: Equatable, Sendable {
     public var agentsEnabled = true
     /// Executable names of coding agents (matched against argv[0] and the process name).
     public var agentNames: [String] = ["claude", "codex"]
+    /// Watch only what coding agents started: no system-wide trigger ever fires.
+    public var agentsOnly = false
+    /// Kill a job an agent started when it passes this, whatever the rest of the Mac is doing. 0 disables.
+    public var agentJobMaxGB: Double = 0
+    /// Kill the biggest agent job when all of them together pass this. 0 disables.
+    public var agentTotalMaxGB: Double = 0
     /// Typed into the agent's tmux pane at the warning stage. Placeholders: {size} {command} {pgid}.
     public var agentMessage = Config.defaultAgentMessage
     /// tmux binary; empty means search the usual Homebrew and system locations.
@@ -81,6 +87,8 @@ public struct Config: Equatable, Sendable {
     public var onAgentJob = ""
     public var preKill = ""
     public var postKill = ""
+
+    public var limitsAgents: Bool { agentJobMaxGB > 0 || agentTotalMaxGB > 0 }
 
     public init() {}
 
@@ -184,6 +192,9 @@ extension Config {
         termSeconds = try number("kill.term_seconds", termSeconds)
         agentsEnabled = try bool("agents.enabled", agentsEnabled)
         agentNames = try strings("agents.names", agentNames)
+        agentsOnly = try bool("agents.only", agentsOnly)
+        agentJobMaxGB = try number("agents.job_max_gb", agentJobMaxGB)
+        agentTotalMaxGB = try number("agents.total_max_gb", agentTotalMaxGB)
         agentMessage = try string("agents.message", agentMessage)
         tmuxPath = try string("agents.tmux", tmuxPath)
         notifications = try bool("notify.enabled", notifications)
@@ -202,9 +213,13 @@ extension Config {
             throw ConfigError(description: "invalid regex \(pattern)")
         }
         let nonNegative = [killEtaSeconds, killHeadroomGB, killHeadroomNowGB, pressureCriticalSeconds, warnEtaSeconds,
-                           warnHeadroomGB, settleSeconds, termSeconds, minSizeGB, recorderMaxMB]
+                           warnHeadroomGB, settleSeconds, termSeconds, minSizeGB, recorderMaxMB,
+                           agentJobMaxGB, agentTotalMaxGB]
         guard intervalSeconds > 0, nonNegative.allSatisfy({ $0 >= 0 }) else {
             throw ConfigError(description: "durations and sizes must not be negative")
+        }
+        guard !agentsOnly || limitsAgents else {
+            throw ConfigError(description: "agents.only needs agents.job_max_gb or agents.total_max_gb, or nothing would ever be killed")
         }
         for (name, value) in [("kill_occupancy", killOccupancy), ("kill_occupancy_now", killOccupancyNow), ("warn_occupancy", warnOccupancy),
                              ("tight_free_ram", tightFreeRAM)]

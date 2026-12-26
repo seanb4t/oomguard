@@ -161,6 +161,17 @@ case "status":
     }
     print("config:        \(FileManager.default.fileExists(atPath: configPath) ? configPath : "defaults (no \(configPath))")"
           + (config.dryRun ? " (dry run)" : ""))
+    if config.limitsAgents {
+        if config.agentsOnly { print("agents only:   the compressor, swap and pressure triggers above are off") }
+        let jobs = runner.agentJobs()
+        print("\nstarted by coding agents: \(gb(jobs.reduce(0) { $0 + $1.bytes })) in \(jobs.count) jobs"
+              + (config.agentTotalMaxGB > 0 ? "; limit \(config.agentTotalMaxGB)GB together" : "")
+              + (config.agentJobMaxGB > 0 ? "; limit \(config.agentJobMaxGB)GB each" : ""))
+        for job in jobs.prefix(10) {
+            print("  \(gb(job.bytes).padding(toLength: 7, withPad: " ", startingAt: 0)) \(String(job.processes).padding(toLength: 4, withPad: " ", startingAt: 0))procs  \(job.command.prefix(90))")
+        }
+        if config.agentsOnly { break }
+    }
     let jobs = runner.candidates(minBytes: 256 * 1_048_576)
     let minBytes = UInt64(config.minSizeGB * 1_073_741_824)
     let victim = jobs.first { $0.bytes >= minBytes }
@@ -209,6 +220,9 @@ case "config":
     never:                     \(config.never)
     term_seconds:              \(config.termSeconds)
     agents:                    \(config.agentsEnabled ? "\(config.agentNames)" : "off")
+    agents.only:               \(config.agentsOnly)
+    agents.job_max_gb:         \(config.agentJobMaxGB == 0 ? "off" : String(config.agentJobMaxGB))
+    agents.total_max_gb:       \(config.agentTotalMaxGB == 0 ? "off" : String(config.agentTotalMaxGB))
     notifications:             \(config.notifications)
     recorder:                  \(config.recorderEnabled ? "\(Config.stateDirectory), up to \(Int(config.recorderMaxMB))MB" : "off")
     jetsam_band:               \(config.jetsamBand == 0 ? "unchanged" : String(config.jetsamBand))

@@ -1,3 +1,4 @@
+import Darwin
 import Testing
 @testable import OOMGuardCore
 
@@ -69,4 +70,72 @@ func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB:
 @Test func ownGroupIsNeverACandidate() {
     let processes = [proc(10, ppid: 1, pgid: 10, "oomguard-dev", gb: 3)]
     #expect(Jobs.build(processes: processes, ownPgid: 10, minBytes: 0, rules: Rules(Config())) { _ in [] }.isEmpty)
+}
+
+// MARK: jobs started by agents
+
+/// 2026-12-25, a 24GB Mac: a script run by a Claude Code session started eight ~2GB Python
+/// processes at once. macOS killed 3,400 idle daemons and suspended apps, but no worker.
+let session: [ProcessInfoRecord] = [
+    proc(300, ppid: 50, pgid: 300, "claude", gb: 0.2),
+    proc(301, ppid: 300, pgid: 300, "node", gb: 9),                 // MCP server in the agent's own group
+    proc(400, ppid: 300, pgid: 400, "zsh"),
+    proc(401, ppid: 400, pgid: 400, "bash"),
+    proc(50, ppid: 1, pgid: 50, "Claude", gb: 1),
+    proc(900, ppid: 1, pgid: 900, "WeChat", gb: 20),
+] + (0..<8).map { proc(410 + $0, ppid: 401, pgid: 400, "python3.13", gb: 2) }
+
+func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), marked: Set<Int32> = []) -> [Job] {
+    Jobs.startedByAgents(processes: processes, ownPgid: 1, rules: Rules(config), names: ["claude", "codex"],
+                         launch: { Launch(executable: argv[$0.pid]?.first ?? "", markedByAgent: marked.contains($0.pid)) },
+                         arguments: { argv[$0] ?? [] })
+}
+
+@Test func onlyWhatAnAgentStartedIsAnAgentJob() throws {
+    let jobs = agentJobs(session)
+    let job = try #require(jobs.first)
+    #expect(jobs.count == 1)  // not the bigger app, the agent, or the agent's own group
+    #expect(job.pgid == 400)
+    #expect(job.processes == 10)
+    #expect(job.leader == "python3.13")
+}
+
+@Test func aCommandIncludesDescendantsInOtherGroups() throws {
+    let processes = session + [proc(500, ppid: 401, pgid: 500, "worker", gb: 3), proc(501, ppid: 500, pgid: 501, "worker", gb: 3)]
+    let job = try #require(agentJobs(processes).first)
+    #expect(job.groups == [400, 500, 501])
+    #expect(job.bytes > 22 * GB)
+}
+
+@Test func orphansAreFoundByTheirEnvironment() {
+    let orphans = [proc(600, ppid: 1, pgid: 600, "python3.13", gb: 5), proc(700, ppid: 1, pgid: 700, "python3.13", gb: 5)]
+    #expect(agentJobs(orphans, marked: [600]).map(\.pgid) == [600])
+}
+
+@Test func anAgentStartedByAnAgentIsNotAJobButItsCommandsAre() {
+    let nested = [
+        proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+        proc(401, ppid: 400, pgid: 400, "codex", gb: 8), proc(402, ppid: 401, pgid: 402, "make", gb: 2),
+    ]
+    #expect(agentJobs(nested, marked: [400, 401, 402]).map(\.pgid) == [402])
+}
+
+@Test func neverRulesApplyToAgentJobs() {
+    var config = Config()
+    config.never = ["^zsh$"]
+    #expect(agentJobs(session, config).isEmpty)
+}
+
+@Test func readsTheLaunchOfARealProcess() {
+    let launch = System.launch(getpid())
+    #expect(launch.executable == CommandLine.arguments.first)
+    let strings = System.startStrings(getpid())
+    #expect(strings.arguments == CommandLine.arguments)
+    #expect(strings.environment.contains { $0.hasPrefix("PATH=") })
+}
+
+@Test func aHelperOfTheAgentsOwnServerNeverDragsTheAgentIn() {
+    // The MCP server (301) shares the agent's group; its runaway helper has a group of its own.
+    let processes = session.filter { $0.pgid != 400 } + [proc(302, ppid: 301, pgid: 302, "indexer", gb: 40)]
+    #expect(agentJobs(processes).map(\.groups) == [[302]])
 }

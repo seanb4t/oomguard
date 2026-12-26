@@ -8,6 +8,10 @@ public final class Runner {
     let rules: Rules
     let recorder: Recorder
     let ownPgid = getpgrp()
+    /// What each running program was started with. Reading it is the slow part of a scan and it
+    /// never changes, so it is read once; a fork that execs gets a new name, hence a new entry.
+    var launches: [LaunchKey: Launch] = [:]
+    struct LaunchKey: Hashable { let pid: Int32, started: UInt64, name: String }
     /// Overrides applied to every reading (for testing rules and hooks without a memory crisis).
     let simulate: ((inout Signals) -> Void)?
 
@@ -22,9 +26,12 @@ public final class Runner {
     /// `protection` says what happened to the guard's own jetsam band, for the start-up line.
     public func run(protection: String? = nil) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
-        log("oomguard started (pid \(getpid())\(config.dryRun ? ", dry run" : "")); kills the biggest job over "
+        let limits = [(config.agentJobMaxGB, "one agent job over"), (config.agentTotalMaxGB, "the biggest when all agent jobs pass")]
+            .filter { $0.0 > 0 }.map { "\($0.1) \($0.0)GB" }.joined(separator: ", ")
+        log("oomguard started (pid \(getpid())\(config.dryRun ? ", dry run" : "")); kills "
+            + (limits.isEmpty ? "" : limits + (config.agentsOnly ? "; nothing else" : "; ")) + (config.agentsOnly ? "" : "the biggest job over "
             + "\(config.minSizeGB)GB at \(percent(config.killOccupancy)) compressor occupancy, under "
-            + "\(Int(config.killEtaSeconds))s to full, or under \(config.killHeadroomGB)GB of swap headroom")
+            + "\(Int(config.killEtaSeconds))s to full, or under \(config.killHeadroomGB)GB of swap headroom"))
         if let protection { log(protection) }
         if simulate != nil { log("SIMULATING readings: kills are real unless --dry-run") }
         while true {
@@ -34,6 +41,7 @@ public final class Runner {
             let eventful = !tick.actions.isEmpty
             recorder.record(tick.sample, top: tick.top, durable: eventful)
             for action in tick.actions { perform(action, sample: tick.sample) }
+            if config.limitsAgents, let action = engine.overAgentLimit(agentJobs()) { perform(action, sample: tick.sample) }
             Thread.sleep(forTimeInterval: config.intervalSeconds)
         }
     }
@@ -49,6 +57,22 @@ public final class Runner {
             jobs[0].agent = Jobs.agent(for: jobs[0], processes: processes, names: config.agentNames, arguments: System.arguments)
         }
         return jobs
+    }
+
+    /// What coding agents started, biggest first.
+    public func agentJobs() -> [Job] {
+        let processes = System.processes()
+        var current: [LaunchKey: Launch] = [:]
+        for p in processes {
+            let key = LaunchKey(pid: p.pid, started: p.started, name: p.name)
+            let launch = launches[key] ?? System.launch(p.pid)
+            if !launch.executable.isEmpty { current[key] = launch }  // else unreadable for now: try again
+        }
+        launches = current
+        return Jobs.startedByAgents(
+            processes: processes, ownPgid: ownPgid, rules: rules, names: config.agentNames,
+            launch: { current[LaunchKey(pid: $0.pid, started: $0.started, name: $0.name)] ?? Launch() },
+            arguments: System.arguments)
     }
 
     func log(_ message: String) { recorder.event(message) }
@@ -85,29 +109,45 @@ public final class Runner {
             return
         }
         // Stop the job growing before anything else: stopping is instant and needs no memory.
-        Darwin.killpg(job.pgid, SIGSTOP)
+        signal(job, SIGSTOP)
         log("KILL \(describe(job)) [\(state)]")
         if !immediate {
             hook(config.preKill, event: "pre_kill", job: job, wait: true)
             if config.termSeconds > 0 {
-                Darwin.killpg(job.pgid, SIGTERM)
-                Darwin.killpg(job.pgid, SIGCONT)  // a stopped process cannot run its SIGTERM handler
-                waitForExit(job.pgid, seconds: config.termSeconds)
+                signal(job, SIGTERM)
+                signal(job, SIGCONT)  // a stopped process cannot run its SIGTERM handler
+                waitForExit(job, seconds: config.termSeconds)
             }
         }
-        Darwin.killpg(job.pgid, SIGKILL)
-        waitForExit(job.pgid, seconds: 10)
-        if groupAlive(job.pgid) { log("group \(job.pgid) still has processes 10s after SIGKILL") }
+        tellCommandOutput(job, reasons: reasons)
+        signal(job, SIGKILL)
+        waitForExit(job, seconds: 10)
+        if alive(job) { log("group \(job.pgid) still has processes 10s after SIGKILL") }
         notify("Killed \(short(job)) (\(gb(job.bytes))) before this Mac ran out of memory.")
         hook(config.postKill, event: "post_kill", job: job)
     }
 
-    func waitForExit(_ pgid: Int32, seconds: Double) {
+    func waitForExit(_ job: Job, seconds: Double) {
         let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline, groupAlive(pgid) { Thread.sleep(forTimeInterval: 0.1) }
+        while Date() < deadline, alive(job) { Thread.sleep(forTimeInterval: 0.1) }
     }
 
-    func groupAlive(_ pgid: Int32) -> Bool { Darwin.killpg(pgid, 0) == 0 }
+    func signal(_ job: Job, _ number: Int32) { for pgid in job.groups { Darwin.killpg(pgid, number) } }
+
+    func alive(_ job: Job) -> Bool { job.groups.contains { Darwin.killpg($0, 0) == 0 } }
+
+    /// Leaves the reason in the command's own output, where the agent that ran it will look.
+    /// Without it the agent only sees a failed command and may well run it again. Claude
+    /// Code sends a command's output to a file; this does nothing for a pipe or a terminal.
+    func tellCommandOutput(_ job: Job, reasons: String) {
+        guard job.startedByAgent || job.agent != nil, let path = System.standardErrorFile(job.pgid) else { return }
+        let fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let message = "\n[oomguard] killed this command: \(reasons). It used \(gb(job.bytes)) in \(job.processes) processes, "
+            + "most of it in: \(job.command.prefix(160)). Do not rerun it as is; use fewer parallel workers or less memory.\n"
+        _ = message.withCString { write(fd, $0, strlen($0)) }
+    }
 
     // MARK: agents
 

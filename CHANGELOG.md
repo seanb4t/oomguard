@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `agents.job_max_gb` and `agents.total_max_gb` limit what coding agents start, whatever the rest of
+  the Mac is doing; `agents.only` turns every other trigger off. Orphans are recognised by their
+  environment, and the reason for a kill is written to the command's output.
+
 ## 0.2.1 (2026-10-25)
 
 - Occupancy and time-to-full triggers count only while memory is tight (free memory at or below
