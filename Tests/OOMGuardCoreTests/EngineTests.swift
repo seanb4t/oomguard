@@ -180,7 +180,8 @@ func victim(_ sizes: [Double], jobMax: Double = 6, totalMax: Double = 10) -> Int
     config.agentJobMaxGB = jobMax
     config.agentTotalMaxGB = totalMax
     let jobs = sizes.enumerated().map { job(Int32($0.offset), gb: $0.element) }
-    guard case .kill(let job, _, _)? = Engine(config: config).overAgentLimit(jobs) else { return nil }
+    var engine = Engine(config: config)
+    guard case .kill(let job, _, _)? = engine.overAgentLimit(jobs, at: 1000) else { return nil }
     return job.pgid
 }
 
@@ -191,6 +192,23 @@ func victim(_ sizes: [Double], jobMax: Double = 6, totalMax: Double = 10) -> Int
     #expect(victim([]) == nil)
     #expect(victim([50], jobMax: 0, totalMax: 0) == nil)
     #expect(victim([50], jobMax: 0) == 0)
+}
+
+@Test func anAgentLimitKillLetsMemorySettleBeforeAnyOtherKill() {
+    func kills(agentKill: Bool) -> Int {
+        var config = Config()
+        config.agentTotalMaxGB = 10
+        var engine = Engine(config: config)
+        var kills = 0
+        for second in 0..<4 {  // within settle_seconds
+            let actions = engine.step(reading(Double(second), occupancy: 0.9)) { job() }.actions
+            kills += actions.filter { if case .kill = $0 { true } else { false } }.count
+            if second == 0, agentKill { #expect(engine.overAgentLimit([job(7, gb: 11)], at: 1000) != nil) }
+        }
+        return kills
+    }
+    #expect(kills(agentKill: false) > 0)
+    #expect(kills(agentKill: true) == 0)
 }
 
 @Test func agentsOnlySilencesEverySystemWideTrigger() {

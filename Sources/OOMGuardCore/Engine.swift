@@ -69,15 +69,29 @@ public struct Engine: Sendable {
 
     /// The kill that the agent limits call for, given the agents' jobs, biggest first. They count
     /// what agents use, not how full the Mac is, so they act before memory is tight.
-    public func overAgentLimit(_ jobs: [Job]) -> Action? {
-        guard let biggest = jobs.first else { return nil }
+    public mutating func overAgentLimit(_ jobs: [Job], at time: Double) -> Action? {
+        guard let biggest = jobs.first, let reasons = agentLimitPassed(jobs, biggest: biggest) else { return nil }
+        settle(after: biggest, at: time)
+        return .kill(biggest, reasons: reasons, immediate: false)
+    }
+
+    func agentLimitPassed(_ jobs: [Job], biggest: Job) -> String? {
         func over(_ bytes: UInt64, _ limitGB: Double) -> Bool { limitGB > 0 && Double(bytes) > limitGB * 1_073_741_824 }
         if over(biggest.bytes, config.agentJobMaxGB) {
-            return .kill(biggest, reasons: "agent job over \(config.agentJobMaxGB)GB", immediate: false)
+            return "agent job over \(config.agentJobMaxGB)GB"
         }
         let total = jobs.reduce(0) { $0 + $1.bytes }
         guard over(total, config.agentTotalMaxGB) else { return nil }
-        return .kill(biggest, reasons: "agent jobs use \(gb(total)) together, over \(config.agentTotalMaxGB)GB", immediate: false)
+        return "agent jobs use \(gb(total)) together, over \(config.agentTotalMaxGB)GB"
+    }
+
+    /// Readings from before a kill say nothing about the memory it freed.
+    mutating func settle(after job: Job, at time: Double) {
+        strikes.removeAll()
+        history.removeAll()  // measure the fill rate afresh after the kill
+        settleUntil = time + config.settleSeconds
+        agentToldAt[job.pgid] = nil
+        reportedNoVictim = false
     }
 
     var arms: [Arm] {
@@ -140,10 +154,7 @@ public struct Engine: Sendable {
             let why = fired.map(\.name).joined(separator: ", ")
             if let job = top {
                 actions.append(.kill(job, reasons: why, immediate: fired.contains { $0.strikesNeeded <= 1 }))
-                history.removeAll()  // measure the fill rate afresh after the kill
-                settleUntil = signals.time + config.settleSeconds
-                agentToldAt[job.pgid] = nil
-                reportedNoVictim = false
+                settle(after: job, at: signals.time)
             } else if !reportedNoVictim {
                 actions.append(.log("\(why), but no job is over \(config.minSizeGB)GB; nothing to kill"))
                 reportedNoVictim = true

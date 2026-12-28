@@ -35,14 +35,22 @@ public final class Runner {
         if let protection { log(protection) }
         if simulate != nil { log("SIMULATING readings: kills are real unless --dry-run") }
         while true {
+            sample()
+            Thread.sleep(forTimeInterval: config.intervalSeconds)
+        }
+    }
+
+    /// One reading and whatever it calls for. Foundation calls autorelease objects, and `run` never
+    /// returns to anything that would free them, so each sample needs its own pool.
+    func sample() {
+        autoreleasepool {
             var signals = System.signals()
             simulate?(&signals)
             let tick = engine.step(signals) { self.candidates().first }
             let eventful = !tick.actions.isEmpty
             recorder.record(tick.sample, top: tick.top, durable: eventful)
             for action in tick.actions { perform(action, sample: tick.sample) }
-            if config.limitsAgents, let action = engine.overAgentLimit(agentJobs()) { perform(action, sample: tick.sample) }
-            Thread.sleep(forTimeInterval: config.intervalSeconds)
+            if config.limitsAgents, let action = engine.overAgentLimit(agentJobs(), at: tick.sample.signals.time) { perform(action, sample: tick.sample) }
         }
     }
 
@@ -111,6 +119,8 @@ public final class Runner {
         // Stop the job growing before anything else: stopping is instant and needs no memory.
         signal(job, SIGSTOP)
         log("KILL \(describe(job)) [\(state)]")
+        // Before SIGTERM: a job that exits on it closes its standard error, and the agent reads on.
+        tellAgent(job, reasons: reasons)
         if !immediate {
             hook(config.preKill, event: "pre_kill", job: job, wait: true)
             if config.termSeconds > 0 {
@@ -119,7 +129,6 @@ public final class Runner {
                 waitForExit(job, seconds: config.termSeconds)
             }
         }
-        tellAgent(job, reasons: reasons)
         signal(job, SIGKILL)
         waitForExit(job, seconds: 10)
         if alive(job) { log("group \(job.pgid) still has processes 10s after SIGKILL") }
@@ -146,7 +155,7 @@ public final class Runner {
         let message = "[oomguard] killed this command: \(reasons). It used \(gb(job.bytes)) in \(job.processes) processes, "
             + "most of it in: \(job.command.prefix(160)). Do not rerun it as is; use fewer parallel workers or less memory."
         if let toolCall = job.toolCall { KillNotes.leave(message, toolCall: toolCall) }
-        guard let path = System.standardErrorFile(job.pgid) else { return }
+        guard let path = System.standardErrorFile(job.livePid ?? job.pgid) else { return }
         let fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW)
         guard fd >= 0 else { return }
         defer { close(fd) }

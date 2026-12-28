@@ -45,6 +45,8 @@ never = ["^(?!.*oomguard-e2e-pool)"]
 only = true
 job_max_gb = 0.35
 total_max_gb = 0.5
+[kill]
+term_seconds = 0.5
 [notify]
 enabled = false
 EOF2
@@ -79,6 +81,12 @@ for marker in CLAUDECODE=1 CODEX_THREAD_ID=x; do
     gone orphan || fail "an orphan with $marker survived"
 done
 
+# The group's leader has exited, so the group's id is no longer a process to ask for its output.
+detach CLAUDECODE=1 /usr/bin/perl -e 'fork and exit; setpgrp; fork and exit; exec @ARGV' "$POOL" leaderless 1 450
+sleep 0.5
+gone leaderless || fail "an orphan without a group leader survived"
+grep -q "most of it in: $POOL leaderless" "$WORK/detached.log" || fail "the leaderless orphan's output does not say why"
+
 detach CODEX_THREAD_ID=x CODEX_TOOL_CALL_ID=call_e2e /usr/bin/perl -e "$DETACH" "$POOL" codex 1 450
 sleep 0.5
 gone codex || fail "a Codex job survived"
@@ -91,6 +99,6 @@ running first || fail "the smaller job was killed too"
 grep -q "KILL .*agent jobs use .* together, over 0.5GB" "$WORK/guard.log" || fail "the total limit is not in the log"
 
 running bystander || fail "a process no agent started was killed"
-[ "$(grep -c KILL "$WORK/guard.log")" = 6 ] || fail "expected 6 kills"
+[ "$(grep -c KILL "$WORK/guard.log")" = 7 ] || fail "expected 7 kills"
 echo "PASS: job limit with workers in three groups, a job beside an agent, orphans, total limit, reasons"
 echo "      for Claude Code and Codex, and a bigger process that no agent started was left alone"

@@ -110,6 +110,9 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
 @Test func orphansAreFoundByTheirEnvironment() {
     let orphans = [proc(600, ppid: 1, pgid: 600, "python3.13", gb: 5), proc(700, ppid: 1, pgid: 700, "python3.13", gb: 5)]
     #expect(agentJobs(orphans, marked: [600]).map(\.pgid) == [600])
+
+    let leaderless = [proc(601, ppid: 1, pgid: 600, "worker", gb: 1), proc(602, ppid: 1, pgid: 600, "worker", gb: 2)]
+    #expect(agentJobs(leaderless, marked: [601, 602]).map(\.livePid) == [602])
 }
 
 @Test func anAgentStartedByAnAgentIsNotAJobButItsCommandsAre() {

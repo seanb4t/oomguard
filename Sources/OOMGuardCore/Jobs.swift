@@ -23,6 +23,8 @@ public struct Job: Equatable, Sendable {
     public var targets: [Int32] = []
     /// Found by `startedByAgents`, which does not resolve `agent`: an orphan's is unknown.
     public var startedByAgent = false
+    /// A process of the job that was running when it was found; the group's leader may be long gone.
+    public var livePid: Int32?
     /// The Codex tool call that ran this job, if one did.
     public var toolCall: String?
 
@@ -75,7 +77,7 @@ public enum Jobs {
             let command = argv.isEmpty ? leader.name : argv.joined(separator: " ")
             guard let tier = rules.tier(leader: leader.name, command: command) else { continue }
             jobs.append(Job(pgid: pgid, bytes: bytes, processes: group.count, leader: leader.name,
-                            command: command, tier: tier, agent: nil))
+                            command: command, tier: tier, agent: nil, livePid: leader.pid))
         }
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
     }
@@ -133,7 +135,7 @@ public enum Jobs {
             return Job(pgid: job.targets.contains(-main.pgid) ? main.pgid : main.pid,
                        bytes: job.members.reduce(0) { $0 + $1.footprint }, processes: job.members.count,
                        leader: biggest.name, command: argv.isEmpty ? biggest.name : argv.joined(separator: " "),
-                       tier: .normal, agent: nil, targets: job.targets.sorted(), startedByAgent: true,
+                       tier: .normal, agent: nil, targets: job.targets.sorted(), startedByAgent: true, livePid: main.pid,
                        toolCall: job.members.compactMap { launch($0).toolCall }.first)
         }.sorted { $0.bytes > $1.bytes }
     }
