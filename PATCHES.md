@@ -1,0 +1,100 @@
+# Patches
+
+This repository is a fork of [trentshaines/oomguard](https://github.com/trentshaines/oomguard).
+Its `main` is upstream at commit `ff950a1f03e20f8da7a5190fb6ce1d30085c7331` (upstream 0.2.1)
+plus the commits below, one commit for each patch, in this order. To take a new upstream
+commit, rebase the series onto it in a clone. Do not merge, and do not use "Sync fork" on
+GitHub.
+
+Each section names the commit by its subject, says why the fork needs it, and gives the
+status upstream. `git log ff950a1f03e20f8da7a5190fb6ce1d30085c7331..main` shows the commits.
+
+## Keep the state files private to the owner
+
+The state directory holds the command lines of the user's jobs, and upstream created it with
+the umask of the process that started the guard. The fork creates the directory with mode
+0700 and each file with mode 0600, and `oomguard run` sets the umask 077. The line of a
+sample holds the size and the process group of the biggest job, and no command.
+
+Upstream: not offered yet. It applies to upstream as it is.
+
+## Pass the notification text to osascript as an argument
+
+Upstream built an AppleScript from the text of the notification, which holds the command of a
+job. A command with a quote could change the script. The fork runs a fixed script and gives
+the text as an argument.
+
+Upstream: not offered yet. It applies to upstream as it is.
+
+## Stop when the config file named with --config is missing
+
+With `--config <path>` and no file at the path, upstream ran with the defaults. A service
+with a renamed config then killed by rules that nobody chose. The fork stops with an error.
+With no `--config`, a missing default file still means the defaults.
+
+Upstream: not offered yet. It applies to upstream as it is.
+
+## Build with the SwiftPM sandbox on
+
+The Makefile of upstream built with `--disable-sandbox`. The package has no dependency and no
+plugin, so the fork builds with the sandbox on.
+
+Upstream: not offered yet. It applies to upstream as it is.
+
+## Kill only a job that a coding agent started
+
+Upstream kills the biggest job of the user, whatever started it, and finds an agent by its
+process name. The fork is for a Mac where agents run beside the work of a person: it can kill
+only a job that has an agent above it, and it finds an agent by the path of its program
+(`agents.paths`, which replaces `agents.names`). An agent never gets a signal. A process
+group that holds an agent is split into jobs that the guard signals process by process.
+
+Upstream: not offered. It changes what the tool is for.
+
+## Type nothing into a terminal
+
+Upstream typed a message with the command line of a job into the tmux pane of an agent, and
+pressed Enter. So text from any process of the user reached the prompt of an agent. The fork
+has no tmux code and no `agents.tmux` or `agents.message` key. The `on_agent_job` hook stays.
+
+Upstream: not offered. It removes a feature of upstream.
+
+## Spare a process whose program is unknown
+
+For some processes the kernel gives no program path. The fork treats such a process as a
+possible agent: it gets no signal, it is in no job, and a group that holds one is never
+signaled as a whole. The default patterns of `agents.paths` hold the whole path from the
+root.
+
+Upstream: not offered. It builds on the two patches before it.
+
+## Write events and the state as data for readers
+
+The fork writes `events.jsonl` (one JSON object for each kill, each kill that a dry run held back, and each warning, with
+a reason code and numbers) and `status.json` (the level, the room for swap and the biggest job
+under an agent). The line of a kill is on disk before SIGTERM or SIGKILL goes out. A plugin of
+an agent reads these files and tells the agent, so the guard itself sends nothing to an agent.
+
+Upstream: not offered yet. It applies to upstream without the agent fields.
+
+## Build a release from a version tag
+
+A tag such as `v0.3.0` builds the arm64 program on GitHub and attaches it to a release, with a
+checksum file and a build attestation. Each action is pinned by commit. The versions of the
+fork start at 0.3.0.
+
+Upstream: not offered. Upstream releases through its Homebrew tap.
+
+## Start the pool of the fill test under a test agent
+
+`scripts/fill-test.sh` started its pool itself, and the fork kills only a job of an agent. A
+test agent now starts the pool. The script was not run for this change.
+
+Upstream: not offered. It follows from the patch that kills only jobs of agents.
+
+## Describe the fork
+
+This file, the note at the top of the README, the parts of the README that the patches
+changed, and the entry for 0.3.0 in the changelog.
+
+Upstream: not offered. It is about the fork.

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0
+
+The first release of the fork [seanb4t/oomguard](https://github.com/seanb4t/oomguard).
+[PATCHES.md](PATCHES.md) gives the reason for each change.
+
+- Only a job that a coding agent started can be killed. An agent is found by its program path
+  (`agents.paths` replaces `agents.names`) and never gets a signal. A process whose program is
+  unknown is spared like an agent.
+- Nothing is typed into a terminal: the tmux code and the keys `agents.tmux` and
+  `agents.message` are gone. `OOMGUARD_TMUX_PANE` and `OOMGUARD_MESSAGE` are no longer set for
+  the `on_agent_job` hook.
+- `events.jsonl` and `status.json` in the state directory, for programs.
+- The state directory and its files are readable by the owner only. The samples have no
+  `top_command` column: an old `samples.tsv` is set aside as `samples.tsv.1`.
+- `oomguard run --config <path>` stops when the file does not exist.
+- The notification text is an argument of a fixed AppleScript.
+- The build runs with the SwiftPM sandbox on. A version tag builds a release on GitHub.
+
 ## 0.2.1 (2026-10-25)
 
 - Occupancy and time-to-full triggers count only while memory is tight (free memory at or below

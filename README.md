@@ -2,9 +2,13 @@
 
 > **The agent-native OOM killer for macOS.**
 
-Linux-inspired memory protection for agentic development. oomguard warns Claude Code, Codex,
-Antigravity, and other configured coding agents, then kills the biggest runaway job before
-memory exhaustion freezes your Mac.
+> This is a fork of [trentshaines/oomguard](https://github.com/trentshaines/oomguard). It kills
+> only a job that a coding agent started, it never signals the agent, and it types nothing
+> into a terminal. [PATCHES.md](PATCHES.md) lists each change and the reason for it.
+
+Linux-inspired memory protection for agentic development. oomguard kills the biggest runaway
+job of Claude Code, Codex or another configured coding agent before memory exhaustion freezes
+your Mac. A job that no agent started is never killed.
 
 When a job asks for more memory than a Mac has, macOS does not kill it. It compresses memory,
 grows swap, pauses your apps behind a "Your system has run out of application memory" dialog,
@@ -12,9 +16,9 @@ and then freezes until a watchdog reboots it. Its own killer only takes a proces
 holds over half of all compressed memory, so a job spread over several worker processes is
 never chosen.
 
-oomguard watches the thing the kernel actually runs out of and kills the biggest job a few
-seconds before that happens. If a coding agent (Claude Code, Codex) started the job, the agent is
-warned first, while there is still time for it to fix things itself.
+oomguard watches the thing the kernel actually runs out of and kills the biggest job of a
+coding agent a few seconds before that happens. Before that, at the warning stage, it runs a
+hook for that job, while there is still time for the agent to fix things itself.
 
 ## How it works
 
@@ -40,9 +44,14 @@ kill    occupancy ≥ 92% or headroom < 2 GB                      immediately
         → SIGSTOP then SIGKILL the biggest job, wait for it to exit, let memory settle
 ```
 
-- **A job is a process group.** Shells, Claude Code and Codex start every command in its own
-  group, so a ten-worker pool is one job, separate from the agent that launched it. One signal
-  reaches every worker, including detached ones, so a pool can't respawn its way past the kill.
+- **A job is a process group below an agent.** Shells, Claude Code and Codex start every
+  command in its own group, so a ten-worker pool is one job, separate from the agent that
+  launched it. One signal reaches every worker, including detached ones, so a pool can't
+  respawn its way past the kill.
+- **An agent never gets a signal.** An agent is a process whose program path matches
+  `agents.paths`. A group that holds an agent is never signaled as a whole: each child of the
+  agent is a job of its own, and the guard signals it process by process. A process whose
+  program path the kernel does not give is spared like an agent.
 - **Size is `phys_footprint`**, Activity Monitor's "Memory" column, which still counts pages
   macOS has compressed or swapped out.
 - **Strikes leak, they don't reset.** A reading that trips a trigger adds a strike; a clean one
@@ -62,10 +71,14 @@ Why these signals and not "memory pressure" or "free memory": [docs/RESEARCH.md]
 
 ## Install
 
+Each release of the fork has the arm64 program as `oomguard-<version>-darwin-arm64.tar.gz`,
+with a checksum file and a build attestation. With [mise](https://mise.jdx.dev):
+
 ```sh
-brew install trentshaines/tap/oomguard
-brew services start oomguard
+mise use -g github:seanb4t/oomguard
 ```
+
+The Homebrew formula in `packaging/` is the one of upstream and installs upstream.
 
 From source (needs Swift 6 from Xcode or the Command Line Tools):
 `make install-service PREFIX=~/.local` builds it, installs the binary and loads a launchd agent
@@ -106,7 +119,7 @@ kill_occupancy = 0.80            # act earlier
 
 [victim]
 prefer = ["make_dataset\\.py"]   # known memory hogs die first
-avoid = ["OrbStack"]             # Docker goes last
+avoid = ["xcodebuild"]           # a long build goes last
 
 [hooks]
 post_kill = "say 'oomguard killed a job'"
@@ -131,8 +144,10 @@ samples show how early each trigger fired on your machine; adjust from there.
 - It cannot kill other users' or root processes, and it cannot free wired GPU memory or kernel
   leaks. Some freezes are not about memory at all.
 - Memory spread over many small unrelated jobs, none over `min_size_gb`, leaves nothing to kill.
+- A job that no coding agent started is never killed, whatever its size. If such a job fills
+  memory, oomguard warns and kills nothing.
 - Jobs started without job control (e.g. `cmd &` in a non-interactive script) share their
-  parent's group; oomguard then kills that whole group.
+  parent's group; oomguard then kills that whole group, unless an agent is in it.
 - The jetsam band move and `oomguard exec --max-gb` use `posix_spawnattr_setjetsam_ext`, a
   private libsystem call that launchd itself uses. It is looked up at run time: if a future macOS
   drops it, oomguard logs that it could not change its band, keeps guarding, and `exec` says it
