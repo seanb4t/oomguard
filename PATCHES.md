@@ -183,3 +183,10 @@ the signal interrupts the open of the pipe. The agent then ended, and the test s
 agent died with the job. The agent now opens the pipe again. No code of the program changes.
 
 Upstream: not offered. The agent of the test is the fork's.
+
+## Run CI only on runner images that GitHub offers
+
+GitHub no longer offers the `macos-14` image, so the job of that image did not start and each
+CI run failed. The matrix keeps `macos-15` and `macos-15-intel`.
+
+Upstream: not offered yet. The same matrix is in upstream.
