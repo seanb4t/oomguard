@@ -128,6 +128,7 @@ public enum System {
         }
         var args: [String] = []
         while args.count < argc, index < size { args.append(next()) }
+        while index < size, buffer[index] == 0 { index += 1 }  // left by a program that shortened its own title
         var environment: [String] = []
         while index < size, buffer[index] != 0 { environment.append(next()) }
         return (args, environment)

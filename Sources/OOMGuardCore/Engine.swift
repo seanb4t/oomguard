@@ -49,6 +49,8 @@ public struct Engine: Sendable {
     var warnedAt = -Double.infinity
     var agentToldAt: [Int32: Double] = [:]
     var settleUntil = -Double.infinity
+    /// Dry run only: when each job over an agent limit was reported.
+    var limitReportedAt: [Int32: Double] = [:]
     var reportedNoVictim = false
     var lastPressure: PressureLevel = .normal
 
@@ -71,6 +73,10 @@ public struct Engine: Sendable {
     /// what agents use, not how full the Mac is, so they act before memory is tight.
     public mutating func overAgentLimit(_ jobs: [Job], at time: Double) -> Action? {
         guard let biggest = jobs.first, let reasons = agentLimitPassed(jobs, biggest: biggest) else { return nil }
+        if config.dryRun {  // the job lives on, and would be reported at every sample
+            guard time - (limitReportedAt[biggest.pgid] ?? -.infinity) >= Engine.rewarnSeconds else { return nil }
+            limitReportedAt[biggest.pgid] = time
+        }
         settle(after: biggest, at: time)
         return .kill(biggest, reasons: reasons, immediate: false)
     }

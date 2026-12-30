@@ -105,10 +105,11 @@ total_max_gb = 10    # all of them together: the biggest goes
 
 - **What counts.** A command run by Claude Code or Codex (`names`) with all its descendants, in
   whatever process group. A descendant that lost its parent is still recognised, by the environment
-  variables agents set for their commands (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`).
-- **What doesn't.** Agents themselves, the shells they run in, and `never` rules. Whatever shares a
-  process group with an agent, such as an MCP server or `claude -p ... | big-job`, is killed process
-  by process so that the agent survives.
+  variables agents set for their commands (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`). Those
+  are ignored inside tmux, screen and zellij, which pass them on to every pane.
+- **What doesn't.** Agents themselves, the shells they run in, and `never` rules. A process group is
+  killed whole only if all of it is the job's; otherwise, as with an MCP server or
+  `claude -p ... | big-job`, only the job's own processes are.
 - **The agent is told.** Claude Code sends a command's stderr to a file, so the reason is written
   there. Codex reads a pipe; give it this hook in `~/.codex/hooks.json` and trust it in `/hooks`:
 

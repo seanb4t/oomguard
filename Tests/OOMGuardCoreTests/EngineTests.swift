@@ -211,6 +211,18 @@ func victim(_ sizes: [Double], jobMax: Double = 6, totalMax: Double = 10) -> Int
     #expect(kills(agentKill: true) == 0)
 }
 
+@Test func aDryRunReportsAJobOverItsLimitOnce() {
+    var config = Config()
+    config.agentJobMaxGB = 6
+    func reports() -> Int {
+        var engine = Engine(config: config)
+        return (0..<60).filter { engine.overAgentLimit([job(7, gb: 8)], at: Double($0)) != nil }.count
+    }
+    #expect(reports() == 60)  // a real kill that failed is tried again
+    config.dryRun = true
+    #expect(reports() == 1)
+}
+
 @Test func agentsOnlySilencesEverySystemWideTrigger() {
     var config = Config()
     config.agentsOnly = true

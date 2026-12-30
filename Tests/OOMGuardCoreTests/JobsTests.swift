@@ -164,6 +164,43 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
     #expect(agentJobs(typed).isEmpty)
 }
 
+@Test func anOrphanDoesNotClaimTheRestOfItsGroup() {
+    // `claude -p ... | big-job`, typed by the user; the agent has exited and left a helper behind.
+    let group = [proc(301, ppid: 200, pgid: 300, "big-job", gb: 8), proc(302, ppid: 1, pgid: 300, "helper")]
+    #expect(agentJobs(group, marked: [302]).map(\.targets) == [[302]])
+}
+
+@Test func anOrphansChildrenBelongToItEvenWithoutTheVariables() {
+    let family = [proc(600, ppid: 1, pgid: 600, "python3.13"), proc(601, ppid: 600, pgid: 601, "worker", gb: 4),
+                  proc(602, ppid: 600, pgid: 602, "worker", gb: 4)]
+    #expect(agentJobs(family, marked: [600]).map(\.targets) == [[-602, -601, -600]])
+}
+
+@Test func aLeaderlessGroupIsJudgedByItsBiggestProcess() {
+    var config = Config()
+    config.never = ["^protected$"]
+    let group = [proc(601, ppid: 1, pgid: 600, "helper"), proc(602, ppid: 1, pgid: 600, "protected", gb: 8)]
+    #expect(agentJobs(group, config, marked: [601, 602]).isEmpty)
+    #expect(agentJobs(group.reversed(), config, marked: [601, 602]).isEmpty)
+}
+
+@Test func aCommandThatStartsAnAgentIsStillAJob() {
+    let harness = [
+        proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+        proc(401, ppid: 400, pgid: 400, "python3.13", gb: 30), proc(402, ppid: 401, pgid: 400, "claude"),
+    ]
+    #expect(agentJobs(harness).map(\.targets) == [[401]])  // neither agent, nor the outer one's shell
+}
+
+@Test func panesOfATmuxServerStartedByAnAgentAreTheUsers() {
+    let panes = [
+        proc(100, ppid: 1, pgid: 100, "tmux"), proc(200, ppid: 100, pgid: 200, "fish"),
+        proc(201, ppid: 200, pgid: 201, "typed", gb: 8), proc(300, ppid: 200, pgid: 300, "claude"),
+        proc(400, ppid: 300, pgid: 400, "started", gb: 2), proc(500, ppid: 1, pgid: 500, "orphan", gb: 1),
+    ]
+    #expect(agentJobs(panes, marked: [100, 200, 201, 300, 400, 500]).map(\.targets) == [[-400], [-500]])
+}
+
 @Test func killNotesReachOnlyTheToolCallThatWasKilled() throws {
     let id = "call_test\(getpid())"
     KillNotes.leave("too big", toolCall: id)

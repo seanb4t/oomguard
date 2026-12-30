@@ -8,10 +8,11 @@ public final class Runner {
     let rules: Rules
     let recorder: Recorder
     let ownPgid = getpgrp()
-    /// What each running program was started with. Reading it is the slow part of a scan and it
-    /// never changes, so it is read once; a fork that execs gets a new name, hence a new entry.
+    /// What each running program was started with. Reading it is the slow part of a scan, so it is
+    /// kept once the program has settled: many, agents included, rename themselves while starting.
     var launches: [LaunchKey: Launch] = [:]
     struct LaunchKey: Hashable { let pid: Int32, started: UInt64, name: String }
+    static let launchSettlesAfter: Double = 30
     /// Overrides applied to every reading (for testing rules and hooks without a memory crisis).
     let simulate: ((inout Signals) -> Void)?
 
@@ -70,10 +71,12 @@ public final class Runner {
     /// What coding agents started, biggest first.
     public func agentJobs() -> [Job] {
         let processes = System.processes()
+        let now = Date().timeIntervalSince1970
         var current: [LaunchKey: Launch] = [:]
         for p in processes {
             let key = LaunchKey(pid: p.pid, started: p.started, name: p.name)
-            let launch = launches[key] ?? System.launch(p.pid)
+            let settled = now - Double(p.started) / 1_000_000 > Runner.launchSettlesAfter
+            let launch = (settled ? launches[key] : nil) ?? System.launch(p.pid)
             if !launch.executable.isEmpty { current[key] = launch }  // else unreadable for now: try again
         }
         launches = current
