@@ -83,8 +83,10 @@ timeout 6 "$OOMGUARD" run -c "$WORK/config.toml" --simulate occupancy=0.86 > "$W
 grep -q "KILL .*oomguard-e2e-pool \[occupancy >= 85%" "$WORK/kill.log" || fail "test job was not killed at 86% occupancy"
 ! pgrep -f "^$WORK/oomguard-e2e-pool" >/dev/null || fail "test job survived"
 kill -0 "$AGENT" 2>/dev/null || fail "the agent died with the job"
-# Each run is a fresh guard, so the kill run warns again before its two strikes are up.
-[ "$(tr '\n' ' ' < "$WORK/hooks.log")" = "warn agent oomguard-e2e-agent warn agent oomguard-e2e-agent pre_kill post_kill " ] || fail "hooks: $(tr '\n' ' ' < "$WORK/hooks.log")"
+# Each run is a fresh guard, so the kill run warns again before its two strikes are up. The
+# warn hook and the agent hook start together, so the order of their lines is not fixed.
+[ "$(LC_ALL=C sort "$WORK/hooks.log" | tr '\n' ' ')" = "agent oomguard-e2e-agent agent oomguard-e2e-agent post_kill pre_kill warn warn " ] || fail "hooks: $(tr '\n' ' ' < "$WORK/hooks.log")"
+[ "$(grep -x -e pre_kill -e post_kill "$WORK/hooks.log" | tr '\n' ' ')" = "pre_kill post_kill " ] || fail "hook order: $(tr '\n' ' ' < "$WORK/hooks.log")"
 [ "$(grep -c . "$XDG_STATE_HOME/oomguard/samples.tsv")" -ge 8 ] || fail "recorder wrote too few samples"
 grep -q "KILL" "$XDG_STATE_HOME/oomguard/events.log" || fail "kill missing from the event log"
 

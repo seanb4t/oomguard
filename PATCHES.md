@@ -190,3 +190,12 @@ GitHub no longer offers the `macos-14` image, so the job of that image did not s
 CI run failed. The matrix keeps `macos-15` and `macos-15-intel`.
 
 Upstream: not offered yet. The same matrix is in upstream.
+
+## Accept each order of the warn and agent hooks in the end-to-end test
+
+The watcher starts the warn hook and the agent hook and waits for neither. So the order of
+their lines in the log of `scripts/e2e.sh` is not fixed, and the test failed when the agent hook
+wrote first. The test now compares the sorted lines, and checks apart that `pre_kill` comes
+before `post_kill`. No code of the program changes.
+
+Upstream: not offered. The agent hook is the fork's.
