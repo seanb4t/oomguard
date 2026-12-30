@@ -1,13 +1,16 @@
 # Patches
 
 This repository is a fork of [trentshaines/oomguard](https://github.com/trentshaines/oomguard).
-Its `main` is upstream at commit `ff950a1f03e20f8da7a5190fb6ce1d30085c7331` (upstream 0.2.1)
-plus the commits below, one commit for each patch, in this order. To take a new upstream
+Its branch `sb/main` is upstream at commit `ff950a1f03e20f8da7a5190fb6ce1d30085c7331` (upstream
+0.2.1) plus the commits below, one commit for each patch, in this order. To take a new upstream
 commit, rebase the series onto it in a clone. Do not merge, and do not use "Sync fork" on
-GitHub.
+`sb/main`.
+
+The branch `main` is a copy of `main` of upstream and holds no patch. It only moves forward.
+A branch for a pull request to upstream starts from it.
 
 Each section names the commit by its subject, says why the fork needs it, and gives the
-status upstream. `git log ff950a1f03e20f8da7a5190fb6ce1d30085c7331..main` shows the commits.
+status upstream. `git log ff950a1f03e20f8da7a5190fb6ce1d30085c7331..sb/main` shows the commits.
 
 ## Keep the state files private to the owner
 
@@ -16,7 +19,7 @@ the umask of the process that started the guard. The fork creates the directory 
 0700 and each file with mode 0600, and `oomguard run` sets the umask 077. The line of a
 sample holds the size and the process group of the biggest job, and no command.
 
-Upstream: not offered yet. It applies to upstream as it is.
+Upstream: merged in upstream pull request 2, as commit `73b943d`.
 
 ## Pass the notification text to osascript as an argument
 
@@ -24,7 +27,7 @@ Upstream built an AppleScript from the text of the notification, which holds the
 job. A command with a quote could change the script. The fork runs a fixed script and gives
 the text as an argument.
 
-Upstream: not offered yet. It applies to upstream as it is.
+Upstream: merged in upstream pull request 2, as commit `a9c9e3b`.
 
 ## Stop when the config file named with --config is missing
 
@@ -32,7 +35,7 @@ With `--config <path>` and no file at the path, upstream ran with the defaults. 
 with a renamed config then killed by rules that nobody chose. The fork stops with an error.
 With no `--config`, a missing default file still means the defaults.
 
-Upstream: not offered yet. It applies to upstream as it is.
+Upstream: merged in upstream pull request 2, as commit `db69d66`.
 
 ## Build with the SwiftPM sandbox on
 
@@ -118,7 +121,7 @@ was no room at all, and the guard then killed one job each second. The fork keep
 reading apart. The room is then unknown: the swap headroom triggers and the warning stay off,
 one line in the log says so, and `status.json` gives `headroom_bytes` as `null`.
 
-Upstream: not offered yet. The part without `status.json` applies to upstream as it is.
+Upstream: offered as upstream pull request 8, without the part for `status.json`.
 
 ## Keep an orphan in the job of its living leader
 
@@ -173,5 +176,45 @@ Upstream: fork only. It builds on the agent rules of the fork.
 A version of the fork has `-sb` at its end, such as `0.3.0-sb`, and its tag is `v0.3.0-sb`. So
 no version of the fork reads as a version of upstream. The release workflow runs only on such
 a tag, and `oomguard version` prints the version with the suffix.
+
+Upstream: not offered. It is about the fork.
+
+## Keep the agent of the end-to-end test alive after the kill
+
+The agent of `scripts/e2e.sh` waits on a pipe. When its job ends, the shell gets a signal, and
+the signal interrupts the open of the pipe. The agent then ended, and the test said that the
+agent died with the job. The agent now opens the pipe again. No code of the program changes.
+
+Upstream: not offered. The agent of the test is the fork's.
+
+## Run CI only on runner images that GitHub offers
+
+GitHub no longer offers the `macos-14` image, so the job of that image did not start and each
+CI run failed. The matrix keeps `macos-15` and `macos-15-intel`.
+
+Upstream: not offered. Upstream made the same change by itself.
+
+## Accept each order of the warn and agent hooks in the end-to-end test
+
+The watcher starts the warn hook and the agent hook and waits for neither. So the order of
+their lines in the log of `scripts/e2e.sh` is not fixed, and the test failed when the agent hook
+wrote first. The test now compares the sorted lines, and checks apart that `pre_kill` comes
+before `post_kill`. No code of the program changes.
+
+Upstream: not offered. The agent hook is the fork's.
+
+## Record what upstream took and what is offered
+
+The sections above give, for each patch, the pull request of upstream that took it or that
+offers it. This commit changes those lines only. At the next rebase onto upstream, a patch
+that upstream merged leaves the series.
+
+Upstream: not offered. It is about the fork.
+
+## Keep the patches on the branch sb/main
+
+The series was on `main` of the fork, so each rebase onto upstream rewrote `main`. The series
+is now on `sb/main`, which is the default branch, and `main` is a copy of `main` of upstream.
+CI runs on a push to `sb/main`.
 
 Upstream: not offered. It is about the fork.

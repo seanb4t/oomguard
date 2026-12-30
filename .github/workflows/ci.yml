@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [sb/main]
   pull_request:
 permissions:
   contents: read
@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Apple Silicon on macOS 14 and 15, and Intel.
-        os: [macos-14, macos-15, macos-15-intel]
+        # Apple Silicon and Intel, on macOS 15.
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
