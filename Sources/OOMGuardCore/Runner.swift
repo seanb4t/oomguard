@@ -11,12 +11,12 @@ public final class Runner {
     /// Overrides applied to every reading (for testing rules and hooks without a memory crisis).
     let simulate: ((inout Signals) -> Void)?
 
-    public init(config: Config, simulate: ((inout Signals) -> Void)? = nil) {
+    public init(config: Config, simulate: ((inout Signals) -> Void)? = nil, directory: String = Config.stateDirectory) {
         self.config = config
         self.simulate = simulate
         self.engine = Engine(config: config)
         self.rules = Rules(config)
-        self.recorder = Recorder(enabled: config.recorderEnabled, maxMB: config.recorderMaxMB)
+        self.recorder = Recorder(enabled: config.recorderEnabled, maxMB: config.recorderMaxMB, directory: directory)
     }
 
     /// `protection` says what happened to the guard's own jetsam band, for the start-up line.
