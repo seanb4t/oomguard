@@ -78,8 +78,9 @@ public final class Runner {
 
     /// What a kill of `job` can signal now. An agent gets no signal, and neither does a process
     /// whose program is unknown. A group is signaled as a whole only if the guard can list it
-    /// and each of its processes is known to be no agent. The check runs again here, because a
-    /// process of the job can become an agent between the scan and the kill.
+    /// and each of its processes is known to be no agent and belongs to the agent of the job.
+    /// The checks run again here, because between the scan and the kill a process of the job
+    /// can become an agent, and a process of another owner can join the group.
     func target(of job: Job) -> Target? {
         let finder = agentFinder()
         if let members = job.members {
@@ -87,7 +88,12 @@ public final class Runner {
             return allowed.isEmpty ? nil : .processes(allowed)
         }
         let group = machine.groupMembers(job.pgid)
-        return !group.isEmpty && group.allSatisfy({ finder.program($0) == .other }) ? .group(job.pgid) : nil
+        guard let agent = job.agent, group.allSatisfy({ finder.program($0) == .other }) else { return nil }
+        // The table is read after the group, so a process of the group that is not in it has ended.
+        let byPid = Dictionary(machine.processes().map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        let live = group.compactMap { byPid[$0] }
+        let sameJob = live.allSatisfy { Jobs.owner(of: $0, in: byPid, program: finder.program)?.agent.pid == agent.pid }
+        return !live.isEmpty && sameJob ? .group(job.pgid) : nil
     }
 
     func send(_ signal: Int32, to target: Target) {
@@ -161,7 +167,7 @@ public final class Runner {
             return
         }
         guard var target = target(of: job) else {
-            log("NO KILL of \(describe(job)): it is gone, or a process in it can be a coding agent; the next sample looks again [\(state)]")
+            log("NO KILL of \(describe(job)): it is gone, or a process in it can be a coding agent or belongs to no job of this agent; the next sample looks again [\(state)]")
             return
         }
         // Stop the job growing before anything else: stopping is instant and needs no memory.

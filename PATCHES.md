@@ -129,3 +129,13 @@ leader lives, because only a process or its parent puts the process into a group
 a group with no leader gets no signal: nothing says who started it.
 
 Upstream: fork only. It builds on the agent rules of the fork.
+
+## Check who owns a group again before the kill
+
+The guard decided at the scan that a group is one job, and sent the signal to the group
+later. A process of another owner that joined the group between the two got the signal too.
+The fork asks again, just before the first signal, who owns each process of the group. If one
+of them belongs to no job of the agent, the guard sends no signal, and the next sample takes
+the job without that process.
+
+Upstream: fork only. It builds on the agent rules of the fork.

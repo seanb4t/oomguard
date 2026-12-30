@@ -192,6 +192,26 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         #expect(fake.sent.isEmpty)
     }
 
+    @Test func aGroupThatAStrangerJoinedAfterTheScanGetsNoSignal() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh"),
+            proc(401, ppid: 400, pgid: 400, "python3", gb: 30),
+            proc(940, ppid: 1, pgid: 940, "fish"),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+        let job = try #require(runner.candidates().first)
+        #expect(job.members == nil)
+
+        fake.table.append(proc(950, ppid: 940, pgid: 400, "tool"))
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
+
+        #expect(fake.sent.isEmpty)
+        #expect(runner.candidates().first?.members == [400, 401])  // the next scan takes the job without the stranger
+    }
+
     @Test func aChildForkedAfterTheScanDiesWithItsJob() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(atPath: directory) }
