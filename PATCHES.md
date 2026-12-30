@@ -1,13 +1,16 @@
 # Patches
 
 This repository is a fork of [trentshaines/oomguard](https://github.com/trentshaines/oomguard).
-Its `main` is upstream at commit `ff950a1f03e20f8da7a5190fb6ce1d30085c7331` (upstream 0.2.1)
-plus the commits below, one commit for each patch, in this order. To take a new upstream
+Its branch `sb/main` is upstream at commit `ff950a1f03e20f8da7a5190fb6ce1d30085c7331` (upstream
+0.2.1) plus the commits below, one commit for each patch, in this order. To take a new upstream
 commit, rebase the series onto it in a clone. Do not merge, and do not use "Sync fork" on
-GitHub.
+`sb/main`.
+
+The branch `main` is a copy of `main` of upstream and holds no patch. It only moves forward.
+A branch for a pull request to upstream starts from it.
 
 Each section names the commit by its subject, says why the fork needs it, and gives the
-status upstream. `git log ff950a1f03e20f8da7a5190fb6ce1d30085c7331..main` shows the commits.
+status upstream. `git log ff950a1f03e20f8da7a5190fb6ce1d30085c7331..sb/main` shows the commits.
 
 ## Keep the state files private to the owner
 
@@ -205,5 +208,13 @@ Upstream: not offered. The agent hook is the fork's.
 The sections above give, for each patch, the pull request of upstream that took it or that
 offers it. This commit changes those lines only. At the next rebase onto upstream, a patch
 that upstream merged leaves the series.
+
+Upstream: not offered. It is about the fork.
+
+## Keep the patches on the branch sb/main
+
+The series was on `main` of the fork, so each rebase onto upstream rewrote `main`. The series
+is now on `sb/main`, which is the default branch, and `main` is a copy of `main` of upstream.
+CI runs on a push to `sb/main`.
 
 Upstream: not offered. It is about the fork.
