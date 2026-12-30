@@ -117,6 +117,8 @@ func tail(_ path: String, _ count: Int) {
 
 switch command {
 case "run":
+    // What the guard and its hooks create is for the owner only.
+    umask(0o077)
     // Move out of jetsam band 0, the only band the kernel's compressor-shortage kill takes.
     // The guard re-executes itself once; the environment variable stops a loop.
     var protection: String
