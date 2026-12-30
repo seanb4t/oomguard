@@ -98,6 +98,7 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
     #expect(job.pgid == 400)
     #expect(job.processes == 10)
     #expect(job.leader == "python3.13")
+    #expect(job.agent == Agent(pid: 300, name: "claude", tty: nil))
 }
 
 @Test func aCommandIncludesDescendantsInOtherGroups() throws {
@@ -110,6 +111,7 @@ func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), ma
 @Test func orphansAreFoundByTheirEnvironment() {
     let orphans = [proc(600, ppid: 1, pgid: 600, "python3.13", gb: 5), proc(700, ppid: 1, pgid: 700, "python3.13", gb: 5)]
     #expect(agentJobs(orphans, marked: [600]).map(\.pgid) == [600])
+    #expect(agentJobs(orphans, marked: [600]).first?.agent == nil)
 
     let leaderless = [proc(601, ppid: 1, pgid: 600, "worker", gb: 1), proc(602, ppid: 1, pgid: 600, "worker", gb: 2)]
     #expect(agentJobs(leaderless, marked: [601, 602]).map(\.livePid) == [602])

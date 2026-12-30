@@ -110,7 +110,10 @@ total_max_gb = 10    # all of them together: the biggest goes
 - **What doesn't.** Agents themselves, the shells they run in, and `never` rules. A process group is
   killed whole only if all of it is the job's; otherwise, as with an MCP server or
   `claude -p ... | big-job`, only the job's own processes are.
-- **The agent is told.** Claude Code sends a command's stderr to a file, so the reason is written
+- **The agent is warned.** At 80% of a limit (`warn_at`) the agent that started the job gets one
+  message, typed into its tmux pane; outside tmux, only the `on_agent_job` hook runs. An orphan's
+  agent is unknown, and a job that grows quickly can be killed before the warning helps.
+- **The agent is told why.** Claude Code sends a command's stderr to a file, so the reason is written
   there. Codex reads a pipe; give it this hook in `~/.codex/hooks.json` and trust it in `/hooks`:
 
   ```json
