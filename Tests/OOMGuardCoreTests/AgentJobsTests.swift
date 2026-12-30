@@ -8,6 +8,8 @@ final class FakeMachine {
     var table: [ProcessInfoRecord]
     var paths: [Int32: String]
     var sent: [Sent] = []
+    /// The programs that the runner started: each one is the path and the arguments.
+    var launched: [[String]] = []
     /// Called just before each signal is recorded.
     var beforeSignal: (Sent) -> Void = { _ in }
 
@@ -32,7 +34,8 @@ final class FakeMachine {
                 self.beforeSignal(sent)
                 self.sent.append(sent)
                 return true
-            })
+            },
+            launch: { self.launched.append([$0.executableURL?.path ?? ""] + ($0.arguments ?? [])) })
     }
 
     func signaled(_ signal: Int32) -> [Int32] { sent.filter { $0.signal == signal && !$0.group }.map(\.id) }

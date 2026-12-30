@@ -11,6 +11,8 @@ struct Machine {
     var send: (_ id: Int32, _ group: Bool, _ signal: Int32) -> Bool = { id, group, signal in
         (group ? Darwin.killpg(id, signal) : Darwin.kill(id, signal)) == 0
     }
+    /// Starts a program: osascript for a notification, or /bin/sh for a hook. Nothing else.
+    var launch: (Process) throws -> Void = { try $0.run() }
 }
 
 /// What a kill signals: a whole process group, or processes one by one.
@@ -19,7 +21,8 @@ enum Target: Equatable {
     case processes([Int32])
 }
 
-/// Carries out the engine's actions: sampling, scanning, signals, notifications, tmux and hooks.
+/// Carries out the engine's actions: sampling, scanning, signals, notifications and hooks.
+/// It types nothing into a terminal: an agent learns of a kill from the files of the recorder.
 public final class Runner {
     var machine = Machine()
     let config: Config
@@ -103,15 +106,11 @@ public final class Runner {
             log("WARN \(reasons)" + (job.map { "; biggest job \(describe($0))" } ?? ""))
             notify("Memory is getting tight (\(reasons))." + (job.map { " Biggest job: \(short($0)), \(gb($0.bytes))." } ?? ""))
             if let job { hook(config.onWarn, event: "warn", job: job) }
-        case .messageAgent(let job):
+        case .agentJob(let job):
             guard let agent = job.agent else { return }
-            let pane = agent.tty.flatMap(tmuxPane)
-            log("AGENT \(agent.name) pid \(agent.pid) owns \(describe(job)); "
-                + (pane.map { "messaging tmux pane \($0)" } ?? "not in tmux, hook only"))
-            if let pane { sendToPane(pane, message: agentMessage(job)) }
+            log("AGENT \(agent.name) pid \(agent.pid) is above \(describe(job))")
             hook(config.onAgentJob, event: "agent_job", job: job, extra: [
                 "OOMGUARD_AGENT_PID": String(agent.pid), "OOMGUARD_AGENT_NAME": agent.name,
-                "OOMGUARD_TMUX_PANE": pane ?? "", "OOMGUARD_MESSAGE": agentMessage(job),
             ])
         case .kill(let job, let reasons, let immediate):
             kill(job, reasons: reasons, immediate: immediate, sample: sample)
@@ -159,37 +158,6 @@ public final class Runner {
         while Date() < deadline, alive(target) { Thread.sleep(forTimeInterval: 0.1) }
     }
 
-    // MARK: agents
-
-    func agentMessage(_ job: Job) -> String {
-        return config.agentMessage
-            .replacingOccurrences(of: "{size}", with: gb(job.bytes))
-            .replacingOccurrences(of: "{command}", with: String(job.command.prefix(200)))
-            .replacingOccurrences(of: "{pgid}", with: String(job.pgid))
-    }
-
-    var tmux: String? {
-        let candidates = config.tmuxPath.isEmpty ? ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"] : [config.tmuxPath]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    /// The tmux pane whose terminal is `tty`.
-    func tmuxPane(_ tty: String) -> String? {
-        guard let tmux else { return nil }
-        let out = shell(tmux, ["list-panes", "-a", "-F", "#{pane_tty} #{pane_id}"])
-        return out.split(separator: "\n").lazy.compactMap { line -> String? in
-            let parts = line.split(separator: " ")
-            return parts.count == 2 && parts[0] == "/dev/\(tty)" ? String(parts[1]) : nil
-        }.first
-    }
-
-    func sendToPane(_ pane: String, message: String) {
-        guard let tmux else { return }
-        _ = shell(tmux, ["send-keys", "-t", pane, "-l", message])
-        Thread.sleep(forTimeInterval: 0.3)
-        _ = shell(tmux, ["send-keys", "-t", pane, "Enter"])
-    }
-
     // MARK: side effects
 
     /// The arguments for osascript. The script is fixed and the text follows it as an argument,
@@ -201,7 +169,12 @@ public final class Runner {
 
     func notify(_ message: String) {
         guard config.notifications else { return }
-        _ = shell("/usr/bin/osascript", Runner.notification(message), wait: false)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = Runner.notification(message)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? machine.launch(process)
     }
 
     func hook(_ command: String, event: String, job: Job, extra: [String: String] = [:], wait: Bool = false) {
@@ -218,7 +191,7 @@ public final class Runner {
         process.arguments = ["-c", command]
         process.environment = env
         do {
-            try process.run()
+            try machine.launch(process)
         } catch {
             log("hook \(event) failed to start: \(error)")
             return
@@ -229,21 +202,6 @@ public final class Runner {
         if process.isRunning {
             log("hook \(event) still running after 3s; continuing without it")
         }
-    }
-
-    @discardableResult
-    func shell(_ path: String, _ args: [String], wait: Bool = true) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = args
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return "" }
-        guard wait else { return "" }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(decoding: data, as: UTF8.self)
     }
 }
 

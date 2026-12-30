@@ -30,7 +30,7 @@ Once a second, straight from the kernel (no subprocesses):
 
 ```
 warn    occupancy ≥ 60%, full in < 5 min, or headroom < RAM size
-        → notification, and a message typed into the tmux pane of the agent that owns the biggest job
+        → notification, and the on_agent_job hook for the biggest job
 
         (occupancy and "full in" count only while free memory ≤ 40% or pressure is raised)
 
@@ -48,7 +48,7 @@ kill    occupancy ≥ 92% or headroom < 2 GB                      immediately
 - **Strikes leak, they don't reset.** A reading that trips a trigger adds a strike; a clean one
   removes half. A flickering signal still adds up. (Requiring continuous pressure is how a Mac
   froze with an earlier version of this guard watching.)
-- **It runs as you, never as root,** and only considers your processes. Terminals, tmux, Finder
+- **It runs as you, never as root,** and only considers your processes. Terminals, Finder
   and the Dock are never killed; `prefer`, `avoid` and `never` rules adjust the rest.
 - **Everything is recorded.** One line per second in `~/.local/state/oomguard/samples.tsv`, and
   every warning and kill with its reason in `events.log`. A gap in the samples means the guard

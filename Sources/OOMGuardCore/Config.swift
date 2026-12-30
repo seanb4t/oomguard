@@ -22,7 +22,7 @@ public struct Config: Equatable, Sendable {
     /// Kill after this many accumulated seconds of critical kernel pressure. 0 disables:
     /// the level ignores swap and flickers, so it is only a backstop.
     public var pressureCriticalSeconds: Double = 10
-    /// Warn you and the owning agent at or above this occupancy.
+    /// Warn you, and run the on_agent_job hook, at or above this occupancy.
     public var warnOccupancy: Double = 0.60
     /// Warn when occupancy would reach 0.98 within this many seconds.
     public var warnEtaSeconds: Double = 300
@@ -59,10 +59,6 @@ public struct Config: Equatable, Sendable {
     /// Regexes for the path of a coding agent's program, as the kernel reports it. Only a job
     /// below such a process can be killed, and the process itself never gets a signal.
     public var agentPaths: [String] = Config.defaultAgentPaths
-    /// Typed into the agent's tmux pane at the warning stage. Placeholders: {size} {command} {pgid}.
-    public var agentMessage = Config.defaultAgentMessage
-    /// tmux binary; empty means search the usual Homebrew and system locations.
-    public var tmuxPath = ""
 
     // [notify]
     public var notifications = true
@@ -86,7 +82,7 @@ public struct Config: Equatable, Sendable {
     public init() {}
 
     public static let defaultNever = [
-        "^(tmux|tmux: server)$", "^(alacritty|Alacritty|iTerm2|Terminal|WezTerm|wezterm-gui|kitty|ghostty|Ghostty|Warp)$",
+        "^(alacritty|Alacritty|iTerm2|Terminal|WezTerm|wezterm-gui|kitty|ghostty|Ghostty|Warp)$",
         "^(Finder|Dock|SystemUIServer|loginwindow|WindowManager|ControlCenter)$", "^oomguard$",
     ]
 
@@ -98,11 +94,6 @@ public struct Config: Equatable, Sendable {
         "/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
         "/codex$",
     ]
-
-    public static let defaultAgentMessage =
-        "[oomguard] This Mac is running low on memory. A job you started is using {size} "
-        + "(process group {pgid}): {command}. Stop it or cut its memory use now (fewer workers, smaller "
-        + "batches). If memory keeps filling, oomguard will kill it without further warning."
 
     /// Where samples and events are kept.
     public static var stateDirectory: String {
@@ -198,8 +189,6 @@ extension Config {
         termSeconds = try number("kill.term_seconds", termSeconds)
         agentsEnabled = try bool("agents.enabled", agentsEnabled)
         agentPaths = try strings("agents.paths", agentPaths)
-        agentMessage = try string("agents.message", agentMessage)
-        tmuxPath = try string("agents.tmux", tmuxPath)
         notifications = try bool("notify.enabled", notifications)
         recorderEnabled = try bool("recorder.enabled", recorderEnabled)
         recorderMaxMB = try number("recorder.max_mb", recorderMaxMB)

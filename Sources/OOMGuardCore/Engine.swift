@@ -4,8 +4,9 @@ public enum Action: Equatable, Sendable {
     case log(String)
     /// Tell the user memory is getting tight, and why. The job is the would-be victim, if any.
     case warn(Job?, reasons: String)
-    /// Tell the coding agent that owns this job to fix it while there is still time.
-    case messageAgent(Job)
+    /// Run the on_agent_job hook for this job, while its agent still has time to fix it.
+    /// The guard itself sends nothing to the agent.
+    case agentJob(Job)
     /// Kill the job. `immediate` means an emergency trigger fired: SIGKILL, no hooks first.
     case kill(Job, reasons: String, immediate: Bool)
 }
@@ -40,7 +41,7 @@ public struct Tick: Sendable {
 /// `Config.tightFreeRAM`.
 ///
 ///   warn   occupancy >= warnOccupancy, eta < warnEtaSeconds or headroom low
-///          -> notify the user, message the agent that owns the biggest job
+///          -> notify the user, run the on_agent_job hook for the biggest job
 ///   kill   any arm fires -> kill the biggest job, then let memory settle
 public struct Engine: Sendable {
     public let config: Config
@@ -54,7 +55,7 @@ public struct Engine: Sendable {
 
     /// Fill rate is measured over about this long.
     static let rateWindow: Double = 10
-    /// Re-warn (and re-message an agent) after this long.
+    /// Re-warn (and run the on_agent_job hook again) after this long.
     static let rewarnSeconds: Double = 600
     /// The kernel's own exhaustion threshold.
     static let kernelLimit = 0.98
@@ -141,7 +142,7 @@ public struct Engine: Sendable {
             if config.agentsEnabled, let job = top, job.agent != nil,
                signals.time - (agentToldAt[job.pgid] ?? -.infinity) >= Engine.rewarnSeconds {
                 agentToldAt[job.pgid] = signals.time
-                actions.append(.messageAgent(job))
+                actions.append(.agentJob(job))
             }
         } else {
             reportedNoVictim = false

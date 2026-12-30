@@ -16,7 +16,7 @@ func reading(_ t: Double, occupancy: Double = 0.2, pressure: PressureLevel = .no
 struct Outcome {
     var kills: [(time: Double, reasons: String, immediate: Bool, occupancy: Double)] = []
     var warns = 0
-    var agentMessages = 0
+    var agentJobs = 0
     var logs: [String] = []
     var victimLookups = 0
 }
@@ -33,7 +33,7 @@ func simulate(_ config: Config = Config(), seconds: Int, victim: Job? = job(), _
             case .kill(_, let reasons, let immediate):
                 outcome.kills.append((Double(second), reasons, immediate, signals.occupancy))
             case .warn: outcome.warns += 1
-            case .messageAgent: outcome.agentMessages += 1
+            case .agentJob: outcome.agentJobs += 1
             case .log(let message): outcome.logs.append(message)
             }
         }
@@ -99,12 +99,12 @@ func simulate(_ config: Config = Config(), seconds: Int, victim: Job? = job(), _
     #expect(try #require(outcome.kills.first).time == 1)
 }
 
-@Test func warnsOnceAndMessagesTheAgentOnceWithoutKilling() {
+@Test func warnsOnceAndNamesTheAgentJobOnceWithoutKilling() {
     let agent = Agent(pid: 300, name: "claude", tty: "ttys004")
     let outcome = simulate(seconds: 500, victim: job(agent: agent)) { t in reading(t, occupancy: 0.62) }
     #expect(outcome.kills.isEmpty)
     #expect(outcome.warns == 1)
-    #expect(outcome.agentMessages == 1)
+    #expect(outcome.agentJobs == 1)
 }
 
 @Test func afterAKillOnlyEmergenciesFireUntilMemorySettles() {

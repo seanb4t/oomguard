@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# End-to-end test with real signals, tmux and hooks, without a real memory crisis.
+# End-to-end test with real signals and hooks, without a real memory crisis.
 #
-# A fake agent (a shell whose argv[0] is "claude") runs in a tmux pane and starts a
+# A fake agent (a copy of bash at a path that the config names as an agent) starts a
 # 3-process, 3GB test job in its own process group. oomguard then runs against simulated
 # readings, with a `never` rule that protects every job except the test job.
 #
-#   1. occupancy 65%  -> warn hook, message typed into the agent's pane, no kill
+#   1. occupancy 65%  -> warn and agent-job hooks, no kill
 #   2. occupancy 86%  -> the test job is killed, pre/post hooks run, the agent survives
 #   3. `oomguard exec --max-gb` -> the kernel kills a process that passes its cap
 #
-# Needs tmux and clang. State goes to a temp dir, not ~/.local/state.
+# Needs clang. State goes to a temp dir, not ~/.local/state.
 set -euo pipefail
 
 OOMGUARD=${OOMGUARD:-$(cd "$(dirname "$0")/.." && pwd)/.build/debug/oomguard}
 WORK=$(mktemp -d)
-SESSION=oomguard-e2e-$$
+AGENT=
 export XDG_STATE_HOME=$WORK/state
-trap 'tmux kill-session -t "$SESSION" 2>/dev/null || true; pkill -f "oomguard-e2e-pool" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+trap '[ -z "$AGENT" ] || kill "$AGENT" 2>/dev/null || true; pkill -f "oomguard-e2e-pool" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $1"; cat "$WORK"/*.log 2>/dev/null || true; exit 1; }
 # Like GNU timeout, which macOS lacks: SIGTERM after N seconds (exit status 143 if it fired).
 timeout() {
@@ -47,6 +47,8 @@ cat > "$WORK/config.toml" <<EOF
 [victim]
 min_size_gb = 1
 never = ["^(?!.*oomguard-e2e-pool)"]
+[agents]
+paths = ["/oomguard-e2e-agent\$"]
 [notify]
 enabled = false
 [hooks]
@@ -56,18 +58,22 @@ pre_kill = "echo pre_kill >> $WORK/hooks.log"
 post_kill = "echo post_kill >> $WORK/hooks.log"
 EOF
 
-tmux new-session -d -s "$SESSION" -c "$WORK" "bash -c 'exec -a claude bash -c \"set -m; $WORK/oomguard-e2e-pool & cat\"'"
+# The agent is a shell with job control, so its job gets a process group of its own. It then
+# waits on a pipe that nobody writes to, with no child process of its own.
+cp /bin/bash "$WORK/oomguard-e2e-agent"
+mkfifo "$WORK/hold"
+"$WORK/oomguard-e2e-agent" -c "set -m; '$WORK/oomguard-e2e-pool' & read -r _ < '$WORK/hold'" &
+AGENT=$!
 for _ in $(seq 30); do
-    "$OOMGUARD" status -c "$WORK/config.toml" | grep -q "started by claude" && break
+    "$OOMGUARD" status -c "$WORK/config.toml" | grep -q "under the agent oomguard-e2e-agent" && break
     sleep 1
 done
-"$OOMGUARD" status -c "$WORK/config.toml" | grep -q "started by claude" || fail "test job never became the candidate"
+"$OOMGUARD" status -c "$WORK/config.toml" | grep -q "under the agent oomguard-e2e-agent" || fail "test job never became the candidate"
 
 # 1. Warning stage: the agent is told, nothing is killed.
 timeout 5 "$OOMGUARD" run -c "$WORK/config.toml" --simulate occupancy=0.65 > "$WORK/warn.log" || true
 grep -q "WARN compressor 65% full" "$WORK/warn.log" || fail "no warning at 65% occupancy"
-grep -q "AGENT claude" "$WORK/warn.log" || fail "agent was not messaged"
-tmux capture-pane -p -t "$SESSION" | grep -q "\[oomguard\]" || fail "message did not reach the agent's pane"
+grep -q "AGENT oomguard-e2e-agent" "$WORK/warn.log" || fail "the agent of the job was not named"
 grep -q "KILL" "$WORK/warn.log" && fail "killed at the warning stage"
 pgrep -f "^$WORK/oomguard-e2e-pool" >/dev/null || fail "test job died at the warning stage"
 
@@ -75,9 +81,9 @@ pgrep -f "^$WORK/oomguard-e2e-pool" >/dev/null || fail "test job died at the war
 timeout 6 "$OOMGUARD" run -c "$WORK/config.toml" --simulate occupancy=0.86 > "$WORK/kill.log" || true
 grep -q "KILL .*oomguard-e2e-pool \[occupancy >= 85%" "$WORK/kill.log" || fail "test job was not killed at 86% occupancy"
 ! pgrep -f "^$WORK/oomguard-e2e-pool" >/dev/null || fail "test job survived"
-tmux has-session -t "$SESSION" 2>/dev/null || fail "agent pane died with the job"
+kill -0 "$AGENT" 2>/dev/null || fail "the agent died with the job"
 # Each run is a fresh guard, so the kill run warns again before its two strikes are up.
-[ "$(tr '\n' ' ' < "$WORK/hooks.log")" = "warn agent claude warn agent claude pre_kill post_kill " ] || fail "hooks: $(tr '\n' ' ' < "$WORK/hooks.log")"
+[ "$(tr '\n' ' ' < "$WORK/hooks.log")" = "warn agent oomguard-e2e-agent warn agent oomguard-e2e-agent pre_kill post_kill " ] || fail "hooks: $(tr '\n' ' ' < "$WORK/hooks.log")"
 [ "$(grep -c . "$XDG_STATE_HOME/oomguard/samples.tsv")" -ge 8 ] || fail "recorder wrote too few samples"
 grep -q "KILL" "$XDG_STATE_HOME/oomguard/events.log" || fail "kill missing from the event log"
 
@@ -89,5 +95,5 @@ set -e
 [ "$capped" = 137 ] || fail "process over its cap exited $capped, expected 137 (SIGKILL)"
 [ "$roomy" = 143 ] || fail "process under its cap exited $roomy, expected 143 (still running at timeout)"
 
-echo "PASS: warned and messaged the agent, killed the test job at the threshold, ran all hooks,"
+echo "PASS: warned and named the agent's job, killed the test job at the threshold, ran all hooks,"
 echo "      recorded samples and events, agent survived, and the kernel enforced exec --max-gb"

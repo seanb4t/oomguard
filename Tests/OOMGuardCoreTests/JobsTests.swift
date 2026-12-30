@@ -70,10 +70,10 @@ func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB:
     #expect(build(crash, config).map(\.pgid) == [500])
 }
 
-@Test func defaultNeverListSparesTmuxAndSmallJobs() {
+@Test func defaultNeverListSparesTheDesktopAndSmallJobs() {
     let processes = [
         proc(5, ppid: 1, pgid: 5, "2.1.296"),
-        proc(10, ppid: 5, pgid: 10, "tmux", gb: 3), proc(20, ppid: 5, pgid: 20, "small", gb: 1),
+        proc(10, ppid: 5, pgid: 10, "Finder", gb: 3), proc(20, ppid: 5, pgid: 20, "small", gb: 1),
     ]
     #expect(build(processes, paths: [5: claudePath]).isEmpty)
 }
