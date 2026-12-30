@@ -60,6 +60,17 @@ func sample(_ signals: Signals = reading(0)) -> Sample {
         #expect(!lines[1].contains("curl"))
     }
 
+    @Test func aRestartAddsNoSecondHeader() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+
+        for _ in 1...2 { Recorder(enabled: true, maxMB: 1, directory: directory).record(sample(), top: nil) }
+
+        let text = try String(contentsOfFile: directory + "/samples.tsv", encoding: .utf8)
+        #expect(text.components(separatedBy: Recorder.header).count == 2)
+        #expect(text.split(separator: "\n").count == 3)
+    }
+
     @Test func aSamplesFileWithOtherColumnsIsSetAside() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(atPath: directory) }

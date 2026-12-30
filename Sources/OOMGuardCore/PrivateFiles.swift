@@ -15,6 +15,12 @@ public enum PrivateFiles {
         let descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
         guard descriptor >= 0 else { return nil }
         fchmod(descriptor, 0o600)
-        return fdopen(descriptor, "a")
+        guard let file = fdopen(descriptor, "a") else {
+            close(descriptor)
+            return nil
+        }
+        // Unlike fopen, fdopen starts at 0, and the recorder reads the position as the file size.
+        fseeko(file, 0, SEEK_END)
+        return file
     }
 }
