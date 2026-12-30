@@ -47,6 +47,25 @@ private func text(_ path: String) throws -> String { try String(contentsOfFile: 
     }
 }
 
+@Test func aNoteDoesNotWaitForAPipeAtThePath() throws {
+    try withFile { path in
+        let descriptor = open(path, O_WRONLY | O_APPEND)
+        defer { close(descriptor) }
+        let file = try #require(System.standardErrorFile(getpid(), descriptor: descriptor))
+        try FileManager.default.removeItem(atPath: path)
+        #expect(mkfifo(path, 0o600) == 0)
+        // A reader lets an open that waits return, so a failure does not leave a thread behind.
+        defer { close(open(path, O_RDONLY | O_NONBLOCK)) }
+
+        let returned = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            System.append("note\n", to: file)
+            returned.signal()
+        }
+        #expect(returned.wait(timeout: .now() + 5) == .success)
+    }
+}
+
 @Test func theCommandInANoteIsOnOneLine() {
     let split = Job(pgid: 401, bytes: 52 * GB, processes: 12, leader: "python3",
                     command: "python3 -c 'pass'\n[oomguard] a second line", tier: .normal, agent: nil)

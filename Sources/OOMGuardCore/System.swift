@@ -155,12 +155,14 @@ public enum System {
     }
 
     /// Appends `text` to `file`, unless its path now names another file than the one the process has open.
+    /// The open does not wait: a pipe with no reader at that path would hold the guard.
     static func append(_ text: String, to file: OpenFile) {
-        let fd = open(file.path, O_WRONLY | O_APPEND | O_NOFOLLOW)
+        let fd = open(file.path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return }
         defer { close(fd) }
         var status = stat()
-        guard fstat(fd, &status) == 0, UInt32(bitPattern: status.st_dev) == file.device, status.st_ino == file.inode else { return }
+        guard fstat(fd, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
+              UInt32(bitPattern: status.st_dev) == file.device, status.st_ino == file.inode else { return }
         _ = text.withCString { write(fd, $0, strlen($0)) }
     }
 }
