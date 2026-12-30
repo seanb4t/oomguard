@@ -16,12 +16,12 @@ public final class Runner {
     /// Overrides applied to every reading (for testing rules and hooks without a memory crisis).
     let simulate: ((inout Signals) -> Void)?
 
-    public init(config: Config, simulate: ((inout Signals) -> Void)? = nil) {
+    public init(config: Config, simulate: ((inout Signals) -> Void)? = nil, directory: String = Config.stateDirectory) {
         self.config = config
         self.simulate = simulate
         self.engine = Engine(config: config)
         self.rules = Rules(config)
-        self.recorder = Recorder(enabled: config.recorderEnabled, maxMB: config.recorderMaxMB)
+        self.recorder = Recorder(enabled: config.recorderEnabled, maxMB: config.recorderMaxMB, directory: directory)
     }
 
     /// `protection` says what happened to the guard's own jetsam band, for the start-up line.
@@ -198,10 +198,16 @@ public final class Runner {
 
     // MARK: side effects
 
+    /// The arguments for osascript. The script is fixed and the text follows it as an argument,
+    /// so no text of a job can become part of the script.
+    static func notification(_ message: String) -> [String] {
+        ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"oomguard\"", "-e", "end run",
+         "--", message]
+    }
+
     func notify(_ message: String) {
         guard config.notifications else { return }
-        let escaped = message.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        _ = shell("/usr/bin/osascript", ["-e", "display notification \"\(escaped)\" with title \"oomguard\""], wait: false)
+        _ = shell("/usr/bin/osascript", Runner.notification(message), wait: false)
     }
 
     func hook(_ command: String, event: String, job: Job, extra: [String: String] = [:], wait: Bool = false) {
