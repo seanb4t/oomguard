@@ -59,10 +59,11 @@ post_kill = "echo post_kill >> $WORK/hooks.log"
 EOF
 
 # The agent is a shell with job control, so its job gets a process group of its own. It then
-# waits on a pipe that nobody writes to, with no child process of its own.
+# waits on a pipe that nobody writes to, with no child process of its own. The end of the job
+# interrupts the open of the pipe, so the agent opens it again.
 cp /bin/bash "$WORK/oomguard-e2e-agent"
 mkfifo "$WORK/hold"
-"$WORK/oomguard-e2e-agent" -c "set -m; '$WORK/oomguard-e2e-pool' & read -r _ < '$WORK/hold'" &
+"$WORK/oomguard-e2e-agent" -c "set -m; '$WORK/oomguard-e2e-pool' & until read -r _ < '$WORK/hold'; do :; done" &
 AGENT=$!
 for _ in $(seq 30); do
     "$OOMGUARD" status -c "$WORK/config.toml" | grep -q "under the agent oomguard-e2e-agent" && break

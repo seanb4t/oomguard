@@ -175,3 +175,11 @@ no version of the fork reads as a version of upstream. The release workflow runs
 a tag, and `oomguard version` prints the version with the suffix.
 
 Upstream: not offered. It is about the fork.
+
+## Keep the agent of the end-to-end test alive after the kill
+
+The agent of `scripts/e2e.sh` waits on a pipe. When its job ends, the shell gets a signal, and
+the signal interrupts the open of the pipe. The agent then ended, and the test said that the
+agent died with the job. The agent now opens the pipe again. No code of the program changes.
+
+Upstream: not offered. The agent of the test is the fork's.
