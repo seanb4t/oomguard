@@ -26,7 +26,8 @@ Commands:
   version   Print the version
 
 Options:
-  -c, --config PATH          Config file (default: \(Config.defaultPath))
+  -c, --config PATH          Config file (default: \(Config.defaultPath)).
+                             A path given here must exist.
   -n, --dry-run              Log and notify what would be killed, but never kill
       --min-size-gb N        Never kill jobs smaller than this
       --interval N           Seconds between samples
@@ -54,6 +55,7 @@ if command == "exec", let separator = args.firstIndex(of: "--") {
 }
 
 var configPath = Config.defaultPath
+var configGiven = false
 var overrides: [(inout Config) -> Void] = []
 var simulations: [(inout Signals) -> Void] = []
 var showSamples = false
@@ -71,7 +73,7 @@ while !args.isEmpty {
         return n
     }
     switch flag {
-    case "-c", "--config": configPath = value()
+    case "-c", "--config": configPath = value(); configGiven = true
     case "-n", "--dry-run": overrides.append { $0.dryRun = true }
     case "--min-size-gb": let n = number(); overrides.append { $0.minSizeGB = n }
     case "--interval": let n = number(); overrides.append { $0.intervalSeconds = max(n, 0.1) }
@@ -101,7 +103,7 @@ while !args.isEmpty {
 
 var config: Config
 do {
-    config = try Config.load(path: configPath)
+    config = try Config.load(path: configPath, mustExist: configGiven)
 } catch {
     fail("\(error)")
 }
