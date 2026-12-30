@@ -13,7 +13,7 @@ AGENT := $(HOME)/Library/LaunchAgents/com.github.oomguard.plist
 .PHONY: build test install install-service uninstall clean
 
 build:
-	swift build -c release --disable-sandbox
+	swift build -c release
 
 test:
 	swift test $(TEST_FLAGS)
