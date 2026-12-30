@@ -129,6 +129,12 @@ public final class Runner {
 
     func log(_ message: String) { recorder.event(message) }
 
+    /// Writes an event about a job. `message` gets the text that stands for the job: with its
+    /// command line for the event log, and with the name of its leader for the service log.
+    func log(_ job: Job, _ message: (String) -> String) {
+        recorder.event(message(describe(job)), service: message(outline(job)))
+    }
+
     /// Writes one line when the room for swap stops being readable, and one when it is back.
     func noteSwapRoom(_ signals: Signals) {
         guard (signals.headroom == nil) != swapRoomUnknown else { return }
@@ -142,13 +148,13 @@ public final class Runner {
         case .log(let message):
             log(message)
         case .warn(let job, let reasons, let cause):
-            log("WARN \(reasons)" + (job.map { "; biggest job \(describe($0))" } ?? ""))
+            if let job { log(job) { "WARN \(reasons); biggest job \($0)" } } else { log("WARN \(reasons)") }
             recorder.append(Event(kind: .warn, time: sample.signals.time, agentPid: job?.agent?.pid, bytes: job?.bytes, cause: cause))
             notify("Memory is getting tight (\(reasons))." + (job.map { " Biggest job: \(short($0)), \(gb($0.bytes))." } ?? ""))
             if let job { hook(config.onWarn, event: "warn", job: job) }
         case .agentJob(let job):
             guard let agent = job.agent else { return }
-            log("AGENT \(agent.name) pid \(agent.pid) is above \(describe(job))")
+            log(job) { "AGENT \(agent.name) pid \(agent.pid) is above \($0)" }
             hook(config.onAgentJob, event: "agent_job", job: job, extra: [
                 "OOMGUARD_AGENT_PID": String(agent.pid), "OOMGUARD_AGENT_NAME": agent.name,
             ])
@@ -161,13 +167,13 @@ public final class Runner {
         let s = sample.signals
         let state = "\(reasons); compressor \(percent(s.occupancy)), swap headroom \(s.headroom.map(gb) ?? "unknown"), pressure \(s.pressure)"
         if config.dryRun {
-            log("DRY RUN would kill \(describe(job)) [\(state)]")
+            log(job) { "DRY RUN would kill \($0) [\(state)]" }
             recorder.append(Event(kind: .wouldKill, time: s.time, agentPid: job.agent?.pid, bytes: job.bytes, cause: cause))
             notify("Would kill \(short(job)) (\(gb(job.bytes))). Dry run: nothing was killed.")
             return
         }
         guard var target = target(of: job) else {
-            log("NO KILL of \(describe(job)): it is gone, or a process in it can be a coding agent or belongs to no job of this agent; the next sample looks again [\(state)]")
+            log(job) { "NO KILL of \($0): it is gone, or a process in it can be a coding agent or belongs to no job of this agent; the next sample looks again [\(state)]" }
             return
         }
         // Stop the job growing before anything else: stopping is instant and needs no memory.
@@ -178,7 +184,7 @@ public final class Runner {
             send(SIGSTOP, to: .processes(late))
             target = .processes(stopped + late)
         }
-        log("KILL \(describe(job)) [\(state)]")
+        log(job) { "KILL \($0) [\(state)]" }
         // The line is on disk before a signal that ends the job, so a reader that sees the job
         // end finds the line. Only the stop signal comes before it.
         recorder.append(Event(kind: .kill, time: s.time, agentPid: job.agent?.pid, bytes: job.bytes, cause: cause))
@@ -254,6 +260,11 @@ public func gb(_ bytes: UInt64) -> String { String(format: "%.1fGB", Double(byte
 func short(_ job: Job) -> String {
     let words = job.command.split(separator: " ").prefix(3).map { ($0 as NSString).lastPathComponent }
     return String(words.joined(separator: " ").prefix(60))
+}
+
+/// `describe` with the name of the leader in place of the command line.
+public func outline(_ job: Job) -> String {
+    "\(gb(job.bytes)) \(job.members == nil ? "group" : "part of group") \(job.pgid) (\(job.processes) processes): \(job.leader)"
 }
 
 public func describe(_ job: Job) -> String {

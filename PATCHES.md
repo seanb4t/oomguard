@@ -139,3 +139,12 @@ of them belongs to no job of the agent, the guard sends no signal, and the next 
 the job without that process.
 
 Upstream: fork only. It builds on the agent rules of the fork.
+
+## Keep command lines out of the service log
+
+The guard wrote each event to stdout with the command line of the job, and a command line can
+hold a token. launchd makes the file behind stdout, so the guard does not set its mode. The
+fork writes the name of the leader of the job to stdout. `events.log` in the private state
+directory keeps the command line.
+
+Upstream: not offered yet. It applies to upstream as it is.

@@ -135,11 +135,16 @@ public final class Recorder {
         }
     }
 
-    /// Writes an event to stdout (the service log) and durably to the event log.
-    public func event(_ message: String) {
-        let line = "\(stamp(Date().timeIntervalSince1970)) \(message)\n"
-        fputs(line, stdout)
+    /// Receives each line for the service log. The default writes it to stdout.
+    var service: (String) -> Void = { fputs($0, stdout) }
+
+    /// Writes an event durably to the event log, and `service` to the service log: launchd
+    /// makes that file, so it gets the text without the command line of a job.
+    public func event(_ message: String, service text: String? = nil) {
+        let time = stamp(Date().timeIntervalSince1970)
+        service("\(time) \(text ?? message)\n")
         guard let events else { return }
+        let line = "\(time) \(message)\n"
         fputs(line, events)
         fflush(events)
         fsync(fileno(events))
