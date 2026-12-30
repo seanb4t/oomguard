@@ -5,6 +5,7 @@
 # RATE_MB per second, the way a runaway worker pool does. A test guard, set to kill once real
 # compressor occupancy is DELTA above where it started, must find and kill the pool. Every
 # other job is protected with a `never` rule, so the test guard can only kill the pool.
+# The pool runs under a test agent, because the guard kills only a job of a coding agent.
 #
 # This is a real memory crunch: other apps get compressed and swapped for a minute. It stays
 # far from the kernel's 98% limit. Safeties: the pool stops growing at CAP_GB, the script
@@ -80,6 +81,7 @@ never = ["^(?!.*oomguard-fill-pool)"]
 enabled = false
 [agents]
 enabled = false
+paths = ["/oomguard-fill-agent\$"]
 EOF
 printf "occupancy %.1f%% at start; test guard kills at %.1f%%; script gives up at %.1f%%\n" \
     "$(echo "$START * 100" | bc -l)" "$(echo "$KILL_AT * 100" | bc -l)" "$(echo "$GIVE_UP * 100" | bc -l)"
@@ -89,9 +91,11 @@ echo "pool: $WORKERS workers, ${RATE_MB}MB/s together, at most ${CAP_GB}GB"
 GUARD=$!
 sleep 2
 
-set -m   # the pool gets its own process group, led by the pool binary
-"$POOL" "$WORKERS" "$RATE_MB" $(( CAP_GB * 1024 )) &
-set +m
+# The guard kills only a job of a coding agent. A copy of bash at a path that the config
+# names as an agent starts the pool, in a process group of its own, and waits for it.
+cp /bin/bash "$WORK/oomguard-fill-agent"
+POOL=$POOL "$WORK/oomguard-fill-agent" -c 'set -m; "$POOL" "$@" & wait' agent \
+    "$WORKERS" "$RATE_MB" $(( CAP_GB * 1024 )) &
 T0=$(date +%s)
 
 result=timeout peak=$START
