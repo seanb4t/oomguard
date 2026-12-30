@@ -2,8 +2,9 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -13,12 +14,15 @@ jobs:
         os: [macos-14, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Use Swift 6 (macOS 14 defaults to Xcode 15)
         run: |
-          if swift --version 2>&1 | grep -q "Swift version 5"; then
-            sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
-          fi
+          case "$(swift --version 2>&1)" in
+            *"Swift version 5"*)
+              sudo xcode-select -s "$(find /Applications -maxdepth 1 -name 'Xcode_16*.app' | sort -V | tail -1)" ;;
+          esac
           swift --version
       - run: swift build
       - run: swift test
