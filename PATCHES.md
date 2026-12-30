@@ -16,7 +16,7 @@ the umask of the process that started the guard. The fork creates the directory 
 0700 and each file with mode 0600, and `oomguard run` sets the umask 077. The line of a
 sample holds the size and the process group of the biggest job, and no command.
 
-Upstream: not offered yet. It applies to upstream as it is.
+Upstream: merged in upstream pull request 2, as commit `73b943d`.
 
 ## Pass the notification text to osascript as an argument
 
@@ -24,7 +24,7 @@ Upstream built an AppleScript from the text of the notification, which holds the
 job. A command with a quote could change the script. The fork runs a fixed script and gives
 the text as an argument.
 
-Upstream: not offered yet. It applies to upstream as it is.
+Upstream: merged in upstream pull request 2, as commit `a9c9e3b`.
 
 ## Stop when the config file named with --config is missing
 
@@ -32,7 +32,7 @@ With `--config <path>` and no file at the path, upstream ran with the defaults. 
 with a renamed config then killed by rules that nobody chose. The fork stops with an error.
 With no `--config`, a missing default file still means the defaults.
 
-Upstream: not offered yet. It applies to upstream as it is.
+Upstream: merged in upstream pull request 2, as commit `db69d66`.
 
 ## Build with the SwiftPM sandbox on
 
@@ -118,7 +118,7 @@ was no room at all, and the guard then killed one job each second. The fork keep
 reading apart. The room is then unknown: the swap headroom triggers and the warning stay off,
 one line in the log says so, and `status.json` gives `headroom_bytes` as `null`.
 
-Upstream: not offered yet. The part without `status.json` applies to upstream as it is.
+Upstream: offered as upstream pull request 8, without the part for `status.json`.
 
 ## Keep an orphan in the job of its living leader
 
@@ -189,7 +189,7 @@ Upstream: not offered. The agent of the test is the fork's.
 GitHub no longer offers the `macos-14` image, so the job of that image did not start and each
 CI run failed. The matrix keeps `macos-15` and `macos-15-intel`.
 
-Upstream: not offered yet. The same matrix is in upstream.
+Upstream: not offered. Upstream made the same change by itself.
 
 ## Accept each order of the warn and agent hooks in the end-to-end test
 
@@ -199,3 +199,11 @@ wrote first. The test now compares the sorted lines, and checks apart that `pre_
 before `post_kill`. No code of the program changes.
 
 Upstream: not offered. The agent hook is the fork's.
+
+## Record what upstream took and what is offered
+
+The sections above give, for each patch, the pull request of upstream that took it or that
+offers it. This commit changes those lines only. At the next rebase onto upstream, a patch
+that upstream merged leaves the series.
+
+Upstream: not offered. It is about the fork.
