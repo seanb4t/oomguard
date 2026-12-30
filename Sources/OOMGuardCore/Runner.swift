@@ -142,10 +142,16 @@ public final class Runner {
 
     // MARK: side effects
 
+    /// The arguments for osascript. The script is fixed and the text follows it as an argument,
+    /// so no text of a job can become part of the script.
+    static func notification(_ message: String) -> [String] {
+        ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"oomguard\"", "-e", "end run",
+         "--", message]
+    }
+
     func notify(_ message: String) {
         guard config.notifications else { return }
-        let escaped = message.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        _ = shell("/usr/bin/osascript", ["-e", "display notification \"\(escaped)\" with title \"oomguard\""], wait: false)
+        _ = shell("/usr/bin/osascript", Runner.notification(message), wait: false)
     }
 
     func hook(_ command: String, event: String, job: Job, extra: [String: String] = [:], wait: Bool = false) {
