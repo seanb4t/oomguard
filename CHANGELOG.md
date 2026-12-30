@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Thanks to Sean Brandt ([@seanb4t](https://github.com/seanb4t)), who wrote these changes in the seanb4t/oomguard fork:
+
+- The state directory and its files are readable only by their owner, because command lines can hold
+  tokens. `samples.tsv` no longer has a `top_command` column; an existing file with the old columns
+  is moved to `samples.tsv.1`.
+- `--config PATH` is an error when the file does not exist, instead of running with the defaults.
+- Notification text is passed to `osascript` as an argument, never as part of the script.
+- CI no longer uses the macOS 14 runner, which GitHub has retired.
+
 ## 0.2.1 (2026-10-25)
 
 - Occupancy and time-to-full triggers count only while memory is tight (free memory at or below
