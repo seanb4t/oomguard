@@ -79,9 +79,9 @@ Upstream: not offered yet. It applies to upstream without the agent fields.
 
 ## Build a release from a version tag
 
-A tag such as `v0.3.0` builds the arm64 program on GitHub and attaches it to a release, with a
-checksum file and a build attestation. Each action is pinned by commit. The versions of the
-fork start at 0.3.0.
+A version tag builds the arm64 program on GitHub and attaches it to a release, with a
+checksum file and a build attestation. Each action is pinned by commit. The first version of
+the fork is 0.3.0-sb.
 
 Upstream: not offered. Upstream releases through its Homebrew tap.
 
@@ -95,7 +95,7 @@ Upstream: not offered. It follows from the patch that kills only jobs of agents.
 ## Describe the fork
 
 This file, the note at the top of the README, the parts of the README that the patches
-changed, and the entry for 0.3.0 in the changelog.
+changed, and the entry for the first release of the fork in the changelog.
 
 Upstream: not offered. It is about the fork.
 
@@ -167,3 +167,11 @@ guard was able to kill it. In the fork, an orphan in a group that an agent leads
 agent. The leader of a group must also be in that group.
 
 Upstream: fork only. It builds on the agent rules of the fork.
+
+## Name the versions of the fork with the suffix -sb
+
+A version of the fork has `-sb` at its end, such as `0.3.0-sb`, and its tag is `v0.3.0-sb`. So
+no version of the fork reads as a version of upstream. The release workflow runs only on such
+a tag, and `oomguard version` prints the version with the suffix.
+
+Upstream: not offered. It is about the fork.

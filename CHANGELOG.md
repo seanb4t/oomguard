@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0
+## 0.3.0-sb
 
 The first release of the fork [seanb4t/oomguard](https://github.com/seanb4t/oomguard).
 [PATCHES.md](PATCHES.md) gives the reason for each change.
