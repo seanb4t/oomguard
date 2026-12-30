@@ -119,3 +119,13 @@ reading apart. The room is then unknown: the swap headroom triggers and the warn
 one line in the log says so, and `status.json` gives `headroom_bytes` as `null`.
 
 Upstream: not offered yet. The part without `status.json` applies to upstream as it is.
+
+## Keep an orphan in the job of its living leader
+
+A worker whose parent ended has launchd as its parent, so no agent is above it. After the
+commit before this one, such a worker got no signal, and a pool that lost its parent was able
+to fill the memory. The fork gives an orphan to the agent of the leader of its group while that
+leader lives, because only a process or its parent puts the process into a group. An orphan in
+a group with no leader gets no signal: nothing says who started it.
+
+Upstream: fork only. It builds on the agent rules of the fork.

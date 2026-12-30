@@ -96,10 +96,10 @@ public enum Jobs {
     /// `minBytes` big, largest kill-candidate first. A job with no agent above it is never a
     /// candidate, whatever its size.
     ///
-    /// Each process belongs to the nearest agent above it, and a process with no agent above
-    /// it is in no job. A process group is one job only if all of its processes belong to the
-    /// same agent: the leader of a group does not decide that, because a process can join a
-    /// group that another program started. Every other group is split, because a signal to the
+    /// Each process belongs to an agent or to none, as `owner` says, and a process that
+    /// belongs to none is in no job. A process group is one job only if all of its processes
+    /// belong to the same agent: the leader of a group does not decide that alone, because a
+    /// process can join a group that another program started. Every other group is split, because a signal to the
     /// group would reach an agent or a process of the user: each child of an agent of the
     /// group is one job with the processes below it in the group, and the processes of the
     /// group that belong to one agent outside it are one more job. A process whose program is
@@ -112,20 +112,6 @@ public enum Jobs {
         let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         var groups: [Int32: [ProcessInfoRecord]] = [:]
         for p in processes where p.pgid != ownPgid && p.pgid > 1 { groups[p.pgid, default: []].append(p) }
-
-        /// The nearest agent above `pid`, and the child of that agent on the way down to `pid`.
-        func above(_ pid: Int32) -> (agent: ProcessInfoRecord, child: Int32)? {
-            var child = pid
-            var current = byPid[pid]?.ppid
-            var hops = 0
-            while let parent = current, parent > 1, let record = byPid[parent], hops < 64 {
-                if program(parent) == .agent { return (record, child) }
-                child = parent
-                current = record.ppid
-                hops += 1
-            }
-            return nil
-        }
 
         var jobs: [Job] = []
         /// Adds `members` as one job of `agent` if it is big enough and no rule spares it.
@@ -148,7 +134,7 @@ public enum Jobs {
             var below: [Int32: (agent: ProcessInfoRecord, members: [ProcessInfoRecord])] = [:]
             var outside: [Int32: (agent: ProcessInfoRecord, members: [ProcessInfoRecord])] = [:]
             for p in group where program(p.pid) == .other {
-                guard let (agent, child) = above(p.pid) else { continue }
+                guard let (agent, child) = owner(of: p, in: byPid, program: program) else { continue }
                 if agentsInside.contains(agent.pid) {
                     below[child, default: (agent, [])].members.append(p)
                 } else {
@@ -168,6 +154,40 @@ public enum Jobs {
             }
         }
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
+    }
+
+    /// The nearest agent above `pid`, and the child of that agent on the way down to `pid`.
+    static func above(
+        _ pid: Int32, in byPid: [Int32: ProcessInfoRecord], program: (Int32) -> Program
+    ) -> (agent: ProcessInfoRecord, child: Int32)? {
+        var child = pid
+        var current = byPid[pid]?.ppid
+        var hops = 0
+        while let parent = current, parent > 1, let record = byPid[parent], hops < 64 {
+            if program(parent) == .agent { return (record, child) }
+            child = parent
+            current = record.ppid
+            hops += 1
+        }
+        return nil
+    }
+
+    /// The agent that `p` belongs to, and the child of that agent that starts the job of `p`:
+    /// the nearest agent above `p`. An orphan has no agent above it, because its parent ended
+    /// and launchd is its parent now. It belongs to the agent of the leader of its group while
+    /// that leader lives, as a job of its own: only a process or its parent puts the process
+    /// into a group. An orphan in a group with no leader belongs to no agent, and so does each
+    /// other process with no agent above it.
+    static func owner(
+        of p: ProcessInfoRecord, in byPid: [Int32: ProcessInfoRecord], program: (Int32) -> Program
+    ) -> (agent: ProcessInfoRecord, child: Int32)? {
+        if let found = above(p.pid, in: byPid, program: program) { return found }
+        guard p.ppid == 1, p.pid != p.pgid, let leader = byPid[p.pgid] else { return nil }
+        switch program(leader.pid) {
+        case .agent: return (leader, p.pid)
+        case .other: return above(leader.pid, in: byPid, program: program).map { ($0.agent, p.pid) }
+        case .unknown: return nil
+        }
     }
 
     /// The processes of group `pgid` that are below `pids`, are not in `pids`, and are neither
