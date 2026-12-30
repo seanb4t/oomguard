@@ -108,19 +108,21 @@ public struct Engine: Sendable {
     var arms: [Arm] {
         let gb = 1_073_741_824.0
         let occupancy: (Sample, Double) -> Double = { sample, _ in sample.signals.occupancy }
-        let headroom: (Sample, Double) -> Double = { sample, _ in Double(sample.signals.headroom) }
+        let headroom: (Sample, Double) -> Double = { sample, _ in Double(sample.signals.headroom ?? 0) }
+        // An unknown room for swap is under no limit: a failed reading starts no kill.
+        let roomUnder: (Sample, Double) -> Bool = { sample, limit in sample.signals.headroom.map { Double($0) < limit } ?? false }
         var arms = [
             Arm(name: "occupancy >= \(percent(config.killOccupancyNow))", reason: .compressorNow, limit: config.killOccupancyNow, strikesNeeded: 1,
                 tripped: { $0.tight && $0.signals.occupancy >= config.killOccupancyNow }, value: occupancy),
             Arm(name: "swap headroom < \(config.killHeadroomNowGB)GB", reason: .swapRoomNow, limit: config.killHeadroomNowGB * gb, strikesNeeded: 1,
-                tripped: { Double($0.signals.headroom) < config.killHeadroomNowGB * gb }, value: headroom),
+                tripped: { roomUnder($0, config.killHeadroomNowGB * gb) }, value: headroom),
             Arm(name: "occupancy >= \(percent(config.killOccupancy))", reason: .compressor, limit: config.killOccupancy, strikesNeeded: 2,
                 tripped: { $0.tight && $0.signals.occupancy >= config.killOccupancy }, value: occupancy),
             // A fast fill from nearly empty is common and harmless; only believe it from half full.
             Arm(name: "full in < \(Int(config.killEtaSeconds))s", reason: .timeToFull, limit: config.killEtaSeconds, strikesNeeded: 2,
                 tripped: { $0.tight && $0.eta < config.killEtaSeconds && $0.signals.occupancy >= 0.5 }, value: { sample, _ in sample.eta }),
             Arm(name: "swap headroom < \(config.killHeadroomGB)GB", reason: .swapRoom, limit: config.killHeadroomGB * gb, strikesNeeded: 2,
-                tripped: { Double($0.signals.headroom) < config.killHeadroomGB * gb }, value: headroom),
+                tripped: { roomUnder($0, config.killHeadroomGB * gb) }, value: headroom),
         ]
         if config.pressureCriticalSeconds > 0 {
             // The reading is the seconds of critical pressure that the strikes stand for.
@@ -142,9 +144,8 @@ public struct Engine: Sendable {
         if s.tight && s.eta < config.warnEtaSeconds && s.signals.occupancy >= 0.3 {
             warnings.append(("full in about \(Int(s.eta))s", Cause(reason: .timeToFull, value: s.eta, limit: config.warnEtaSeconds)))
         }
-        if Double(s.signals.headroom) < warnHeadroom {
-            warnings.append(("\(gb(s.signals.headroom)) of swap headroom left",
-                             Cause(reason: .swapRoom, value: Double(s.signals.headroom), limit: warnHeadroom)))
+        if let room = s.signals.headroom, Double(room) < warnHeadroom {
+            warnings.append(("\(gb(room)) of swap headroom left", Cause(reason: .swapRoom, value: Double(room), limit: warnHeadroom)))
         }
         return warnings
     }

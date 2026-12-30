@@ -109,3 +109,13 @@ In every other group, the guard signals the processes below an agent one by one,
 with no agent above it gets no signal.
 
 Upstream: fork only. It builds on the agent rules of the fork.
+
+## Start no kill when the room for swap is unknown
+
+The guard adds the free space of the VM volume to the unused swap space. When it could not
+read the volume, it counted the volume as full. Before the first swap file exists, the result
+was no room at all, and the guard then killed one job each second. The fork keeps a failed
+reading apart. The room is then unknown: the swap headroom triggers and the warning stay off,
+one line in the log says so, and `status.json` gives `headroom_bytes` as `null`.
+
+Upstream: not offered yet. The part without `status.json` applies to upstream as it is.

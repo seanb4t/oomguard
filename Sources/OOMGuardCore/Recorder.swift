@@ -26,10 +26,11 @@ public struct Event: Sendable {
 public struct Status: Sendable {
     public var time: Double
     public var level: Level
-    public var headroom: UInt64
+    /// Nil when the room for swap is unknown.
+    public var headroom: UInt64?
     public var top: (bytes: UInt64, agentPid: Int32)?
 
-    public init(time: Double, level: Level, headroom: UInt64, top: (bytes: UInt64, agentPid: Int32)?) {
+    public init(time: Double, level: Level, headroom: UInt64?, top: (bytes: UInt64, agentPid: Int32)?) {
         self.time = time; self.level = level; self.headroom = headroom; self.top = top
     }
 }
@@ -88,7 +89,7 @@ public final class Recorder {
         let top: Any = status.top.map { ["bytes": $0.bytes, "agent_pid": $0.agentPid] as [String: Any] } ?? NSNull()
         guard let text = json([
             "v": Recorder.formatVersion, "time": utc(status.time), "level": status.level.rawValue,
-            "headroom_bytes": status.headroom, "top": top,
+            "headroom_bytes": status.headroom.map { $0 as Any } ?? NSNull(), "top": top,
         ]) else { return }
         PrivateFiles.replace(statusFile, with: Data((text + "\n").utf8))
     }
@@ -124,7 +125,8 @@ public final class Recorder {
         let s = sample.signals
         let eta = sample.eta.isFinite ? String(Int(sample.eta)) : ""
         let job = top.map { "\(String(format: "%.1f", Double($0.bytes) / 1_073_741_824))\t\($0.pgid)" } ?? "\t"
-        fputs("\(stamp(s.time))\t\(String(format: "%.3f\t%.3f\t%.2f\t%.1f", s.segments, s.pages, Double(s.swapUsed) / 1_073_741_824, Double(s.headroom) / 1_073_741_824))"
+        let room = s.headroom.map { String(format: "%.1f", Double($0) / 1_073_741_824) } ?? ""
+        fputs("\(stamp(s.time))\t\(String(format: "%.3f\t%.3f\t%.2f", s.segments, s.pages, Double(s.swapUsed) / 1_073_741_824))\t\(room)"
             + "\t\(eta)\t\(Int(sample.swapinsPerSecond))\t\(s.pressure.rawValue)\t\(s.level)\t\(String(format: "%.1f", sample.lag))\t\(job)\n", samples)
         fflush(samples)
         if durable || s.time - lastSync >= 10 {

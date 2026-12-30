@@ -132,8 +132,8 @@ public struct Signals: Equatable, Sendable {
     public var pages: Double
     public var swapUsed: UInt64
     /// Room left for swap: free disk on the VM volume plus unused swapfile space, capped by
-    /// macOS's limit of 100 swapfiles of 1GB.
-    public var headroom: UInt64
+    /// macOS's limit of 100 swapfiles of 1GB. Nil when a reading failed.
+    public var headroom: UInt64?
     public var ram: UInt64
     /// Cumulative swap-ins; its rate is the closest thing macOS has to a thrashing gauge.
     public var swapins: UInt64
@@ -143,7 +143,7 @@ public struct Signals: Equatable, Sendable {
 
     public var occupancy: Double { max(segments, pages) }
 
-    public init(time: Double, segments: Double, pages: Double, swapUsed: UInt64, headroom: UInt64, ram: UInt64,
+    public init(time: Double, segments: Double, pages: Double, swapUsed: UInt64, headroom: UInt64?, ram: UInt64,
                 swapins: UInt64 = 0, pressure: PressureLevel = .normal, level: Int = 0) {
         self.time = time; self.segments = segments; self.pages = pages; self.swapUsed = swapUsed
         self.headroom = headroom; self.ram = ram; self.swapins = swapins; self.pressure = pressure; self.level = level
@@ -152,6 +152,13 @@ public struct Signals: Equatable, Sendable {
 
 extension System {
     static let swapFileCap: UInt64 = 100 << 30
+
+    /// The room left for swap, or nil when a reading failed: an unknown room is no full disk.
+    static func swapRoom(diskFree: UInt64?, swap: xsw_usage?) -> UInt64? {
+        guard let diskFree, let swap else { return nil }
+        let fileRoom = swapFileCap > swap.xsu_used ? swapFileCap - swap.xsu_used : 0
+        return min(diskFree + swap.xsu_avail, fileRoom)
+    }
 
     /// Reads a 4- or 8-byte integer sysctl without allocating.
     static func sysctlNumber(_ name: String) -> UInt64 {
@@ -168,15 +175,14 @@ extension System {
         }
         var swap = xsw_usage()
         var size = MemoryLayout<xsw_usage>.size
-        sysctlbyname("vm.swapusage", &swap, &size, nil, 0)
+        let swapRead = sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0
         var fs = statfs()
-        let diskFree = statfs("/System/Volumes/VM", &fs) == 0 ? UInt64(fs.f_bavail) * UInt64(fs.f_bsize) : 0
-        let fileRoom = swapFileCap > swap.xsu_used ? swapFileCap - swap.xsu_used : 0
+        let diskFree = statfs("/System/Volumes/VM", &fs) == 0 ? UInt64(fs.f_bavail) * UInt64(fs.f_bsize) : nil
         return Signals(
             time: Date().timeIntervalSince1970,
             segments: fraction("vm.compressor.segment.total", "vm.compressor.segment.limit"),
             pages: fraction("vm.compressor.pages_compressed", "vm.compressor.pages_compressed_limit"),
-            swapUsed: swap.xsu_used, headroom: min(diskFree + swap.xsu_avail, fileRoom),
+            swapUsed: swap.xsu_used, headroom: swapRoom(diskFree: diskFree, swap: swapRead ? swap : nil),
             ram: sysctlNumber("hw.memsize"), swapins: sysctlNumber("vm.compressor.swapper.swapins_total"),
             pressure: PressureLevel.current(), level: Int(sysctlNumber("kern.memorystatus_level")))
     }
