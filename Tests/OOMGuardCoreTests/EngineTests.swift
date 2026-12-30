@@ -30,7 +30,7 @@ func simulate(_ config: Config = Config(), seconds: Int, victim: Job? = job(), _
         let tick = engine.step(signals) { outcome.victimLookups += 1; return victim }
         for action in tick.actions {
             switch action {
-            case .kill(_, let reasons, let immediate):
+            case .kill(_, let reasons, let immediate, _):
                 outcome.kills.append((Double(second), reasons, immediate, signals.occupancy))
             case .warn: outcome.warns += 1
             case .agentJob: outcome.agentJobs += 1

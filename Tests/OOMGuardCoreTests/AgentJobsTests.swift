@@ -49,6 +49,9 @@ final class FakeMachine {
     func signaledGroups(_ signal: Int32) -> [Int32] { sent.filter { $0.signal == signal && $0.group }.map(\.id) }
 }
 
+/// A cause for a test that is not about the cause.
+let someCause = Cause(reason: .compressorNow, value: 0.93, limit: 0.92)
+
 /// A runner on a made-up machine. It notifies nobody and keeps its files in `directory`.
 func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> Void = { _ in }) -> Runner {
     var config = devConfig()
@@ -126,7 +129,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         let job = try #require(runner.candidates().first)
         #expect(job.members == [301, 302])
         #expect(job.agent?.pid == 300)
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.signaled(SIGKILL) == [301, 302])
         #expect(fake.sent.allSatisfy { !$0.group && $0.id != 300 && $0.id != 303 })
@@ -145,7 +148,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
 
         let job = try #require(runner.candidates().first)
         #expect(job.agent?.pid == 400)
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.signaledGroups(SIGKILL) == [500])
         #expect(fake.sent.allSatisfy { $0.group && $0.id == 500 })
@@ -166,7 +169,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         let job = try #require(runner.candidates().first)
         #expect(job.members == [400, 402])
         #expect(job.agent?.pid == 300)
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.signaled(SIGKILL) == [400, 402])
         #expect(fake.sent.allSatisfy { !$0.group && $0.id != 401 && $0.id != 403 && $0.id != 300 })
@@ -184,7 +187,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         #expect(job.members == nil)
 
         fake.paths[400] = codexPath  // the shell ran `exec codex`
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.sent.isEmpty)
     }
@@ -200,7 +203,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         let job = try #require(runner.candidates().first)
 
         fake.table.append(proc(305, ppid: 301, pgid: 300, "codegraph-worker", gb: 4))
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.signaled(SIGSTOP) == [301, 305])
         #expect(fake.signaled(SIGKILL) == [301, 305])
@@ -240,7 +243,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         let jobs = runner.candidates()
         #expect(jobs.map(\.members) == [[400, 402]])
         #expect(jobs.first?.agent?.pid == 300)
-        runner.kill(try #require(jobs.first), reasons: "test", immediate: true, sample: sample())
+        runner.kill(try #require(jobs.first), reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.signaled(SIGKILL) == [400, 402])
         #expect(fake.sent.allSatisfy { !$0.group && $0.id != 401 })
@@ -259,7 +262,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         #expect(job.members == nil)
 
         fake.unreadable = [401]
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.sent.isEmpty)
     }
@@ -275,7 +278,7 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         let job = try #require(runner.candidates().first)
 
         fake.listsGroups = false
-        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
 
         #expect(fake.sent.isEmpty)
     }

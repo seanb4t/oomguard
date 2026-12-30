@@ -17,4 +17,21 @@ public enum PrivateFiles {
         fchmod(descriptor, 0o600)
         return fdopen(descriptor, "a")
     }
+
+    /// Puts `data` at `path` in one step: it writes a new file beside `path` and renames it
+    /// over the old one. A reader gets the whole old file or the whole new one.
+    @discardableResult
+    public static func replace(_ path: String, with data: Data) -> Bool {
+        let new = path + ".new"
+        let descriptor = open(new, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        guard descriptor >= 0 else { return false }
+        fchmod(descriptor, 0o600)
+        let written = data.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+        close(descriptor)
+        guard written == data.count, rename(new, path) == 0 else {
+            unlink(new)
+            return false
+        }
+        return true
+    }
 }

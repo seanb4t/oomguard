@@ -25,6 +25,8 @@ enum Target: Equatable {
 /// It types nothing into a terminal: an agent learns of a kill from the files of the recorder.
 public final class Runner {
     var machine = Machine()
+    /// The level and the time of the last write of status.json.
+    var published: (level: Level, time: Double)?
     let config: Config
     var engine: Engine
     let rules: Rules
@@ -55,6 +57,7 @@ public final class Runner {
             let tick = engine.step(signals) { self.candidates().first }
             let eventful = !tick.actions.isEmpty
             recorder.record(tick.sample, top: tick.top, durable: eventful)
+            publish(tick)  // before the actions: a kill can take seconds
             for action in tick.actions { perform(action, sample: tick.sample) }
             Thread.sleep(forTimeInterval: config.intervalSeconds)
         }
@@ -98,14 +101,32 @@ public final class Runner {
         }
     }
 
+    /// status.json is written again after this long while the level is ok, and while it is tight.
+    static let statusSeconds: Double = 60
+    static let tightStatusSeconds: Double = 5
+
+    /// Writes status.json when the level changed, and when the file is old enough. The clock
+    /// is the time of the sample.
+    func publish(_ tick: Tick) {
+        let time = tick.sample.signals.time
+        if let last = published, last.level == tick.level,
+           time - last.time < (tick.level == .tight ? Runner.tightStatusSeconds : Runner.statusSeconds) { return }
+        // A calm sample looks up no job, so look once for each write.
+        let top = tick.top ?? candidates().first
+        recorder.publish(Status(time: time, level: tick.level, headroom: tick.sample.signals.headroom,
+                                top: top.flatMap { job in job.agent.map { (job.bytes, $0.pid) } }))
+        published = (tick.level, time)
+    }
+
     func log(_ message: String) { recorder.event(message) }
 
     func perform(_ action: Action, sample: Sample) {
         switch action {
         case .log(let message):
             log(message)
-        case .warn(let job, let reasons):
+        case .warn(let job, let reasons, let cause):
             log("WARN \(reasons)" + (job.map { "; biggest job \(describe($0))" } ?? ""))
+            recorder.append(Event(kind: .warn, time: sample.signals.time, agentPid: job?.agent?.pid, bytes: job?.bytes, cause: cause))
             notify("Memory is getting tight (\(reasons))." + (job.map { " Biggest job: \(short($0)), \(gb($0.bytes))." } ?? ""))
             if let job { hook(config.onWarn, event: "warn", job: job) }
         case .agentJob(let job):
@@ -114,16 +135,17 @@ public final class Runner {
             hook(config.onAgentJob, event: "agent_job", job: job, extra: [
                 "OOMGUARD_AGENT_PID": String(agent.pid), "OOMGUARD_AGENT_NAME": agent.name,
             ])
-        case .kill(let job, let reasons, let immediate):
-            kill(job, reasons: reasons, immediate: immediate, sample: sample)
+        case .kill(let job, let reasons, let immediate, let cause):
+            kill(job, reasons: reasons, immediate: immediate, cause: cause, sample: sample)
         }
     }
 
-    func kill(_ job: Job, reasons: String, immediate: Bool, sample: Sample) {
+    func kill(_ job: Job, reasons: String, immediate: Bool, cause: Cause, sample: Sample) {
         let s = sample.signals
         let state = "\(reasons); compressor \(percent(s.occupancy)), swap headroom \(gb(s.headroom)), pressure \(s.pressure)"
         if config.dryRun {
             log("DRY RUN would kill \(describe(job)) [\(state)]")
+            recorder.append(Event(kind: .wouldKill, time: s.time, agentPid: job.agent?.pid, bytes: job.bytes, cause: cause))
             notify("Would kill \(short(job)) (\(gb(job.bytes))). Dry run: nothing was killed.")
             return
         }
@@ -140,6 +162,9 @@ public final class Runner {
             target = .processes(stopped + late)
         }
         log("KILL \(describe(job)) [\(state)]")
+        // The line is on disk before a signal that ends the job, so a reader that sees the job
+        // end finds the line. Only the stop signal comes before it.
+        recorder.append(Event(kind: .kill, time: s.time, agentPid: job.agent?.pid, bytes: job.bytes, cause: cause))
         if !immediate {
             hook(config.preKill, event: "pre_kill", job: job, wait: true)
             if config.termSeconds > 0 {

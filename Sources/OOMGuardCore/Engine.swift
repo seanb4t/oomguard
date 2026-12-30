@@ -1,14 +1,46 @@
+/// Why the guard warns or kills: one code for each trigger. A reader of events.jsonl gets
+/// the code and never free text.
+public enum Reason: String, Sendable {
+    case compressor
+    case compressorNow = "compressor-now"
+    case timeToFull = "time-to-full"
+    case swapRoom = "swap-room"
+    case swapRoomNow = "swap-room-now"
+    case pressure
+}
+
+/// A reason with its numbers. `value` is the reading and `limit` is the limit of the config,
+/// both in the unit of the reason: a share of the compressor from 0 to 1, bytes of room for
+/// swap, or seconds.
+public struct Cause: Equatable, Sendable {
+    public var reason: Reason
+    public var value: Double
+    public var limit: Double
+
+    public init(reason: Reason, value: Double, limit: Double) {
+        self.reason = reason; self.value = value; self.limit = limit
+    }
+}
+
+/// What the guard publishes in status.json: `tight` while a warning condition of the config
+/// holds. It is not `Sample.tight`, which says that little memory is free.
+public enum Level: String, Sendable {
+    case ok
+    case tight
+}
+
 /// What the engine wants done. The engine itself never touches the system, so the whole
 /// policy is testable with synthetic samples.
 public enum Action: Equatable, Sendable {
     case log(String)
     /// Tell the user memory is getting tight, and why. The job is the would-be victim, if any.
-    case warn(Job?, reasons: String)
+    case warn(Job?, reasons: String, cause: Cause)
     /// Run the on_agent_job hook for this job, while its agent still has time to fix it.
     /// The guard itself sends nothing to the agent.
     case agentJob(Job)
     /// Kill the job. `immediate` means an emergency trigger fired: SIGKILL, no hooks first.
-    case kill(Job, reasons: String, immediate: Bool)
+    /// `cause` is the first trigger that fired.
+    case kill(Job, reasons: String, immediate: Bool, cause: Cause)
 }
 
 /// A raw reading plus what the engine derived from recent history.
@@ -28,6 +60,7 @@ public struct Tick: Sendable {
     public var sample: Sample
     /// The biggest kill candidate (a job of a coding agent), looked up only while something is elevated.
     public var top: Job?
+    public var level: Level
     public var actions: [Action]
 }
 
@@ -64,35 +97,56 @@ public struct Engine: Sendable {
 
     struct Arm {
         let name: String
+        let reason: Reason
+        let limit: Double
         let strikesNeeded: Double
         let tripped: (Sample) -> Bool
+        /// The reading to report when the arm fires with `strikes` strikes.
+        let value: (Sample, _ strikes: Double) -> Double
     }
 
     var arms: [Arm] {
         let gb = 1_073_741_824.0
+        let occupancy: (Sample, Double) -> Double = { sample, _ in sample.signals.occupancy }
+        let headroom: (Sample, Double) -> Double = { sample, _ in Double(sample.signals.headroom) }
         var arms = [
-            Arm(name: "occupancy >= \(percent(config.killOccupancyNow))", strikesNeeded: 1) { $0.tight && $0.signals.occupancy >= config.killOccupancyNow },
-            Arm(name: "swap headroom < \(config.killHeadroomNowGB)GB", strikesNeeded: 1) { Double($0.signals.headroom) < config.killHeadroomNowGB * gb },
-            Arm(name: "occupancy >= \(percent(config.killOccupancy))", strikesNeeded: 2) { $0.tight && $0.signals.occupancy >= config.killOccupancy },
+            Arm(name: "occupancy >= \(percent(config.killOccupancyNow))", reason: .compressorNow, limit: config.killOccupancyNow, strikesNeeded: 1,
+                tripped: { $0.tight && $0.signals.occupancy >= config.killOccupancyNow }, value: occupancy),
+            Arm(name: "swap headroom < \(config.killHeadroomNowGB)GB", reason: .swapRoomNow, limit: config.killHeadroomNowGB * gb, strikesNeeded: 1,
+                tripped: { Double($0.signals.headroom) < config.killHeadroomNowGB * gb }, value: headroom),
+            Arm(name: "occupancy >= \(percent(config.killOccupancy))", reason: .compressor, limit: config.killOccupancy, strikesNeeded: 2,
+                tripped: { $0.tight && $0.signals.occupancy >= config.killOccupancy }, value: occupancy),
             // A fast fill from nearly empty is common and harmless; only believe it from half full.
-            Arm(name: "full in < \(Int(config.killEtaSeconds))s", strikesNeeded: 2) { $0.tight && $0.eta < config.killEtaSeconds && $0.signals.occupancy >= 0.5 },
-            Arm(name: "swap headroom < \(config.killHeadroomGB)GB", strikesNeeded: 2) { Double($0.signals.headroom) < config.killHeadroomGB * gb },
+            Arm(name: "full in < \(Int(config.killEtaSeconds))s", reason: .timeToFull, limit: config.killEtaSeconds, strikesNeeded: 2,
+                tripped: { $0.tight && $0.eta < config.killEtaSeconds && $0.signals.occupancy >= 0.5 }, value: { sample, _ in sample.eta }),
+            Arm(name: "swap headroom < \(config.killHeadroomGB)GB", reason: .swapRoom, limit: config.killHeadroomGB * gb, strikesNeeded: 2,
+                tripped: { Double($0.signals.headroom) < config.killHeadroomGB * gb }, value: headroom),
         ]
         if config.pressureCriticalSeconds > 0 {
-            arms.append(Arm(name: "critical pressure", strikesNeeded: max(config.pressureCriticalSeconds / config.intervalSeconds, 1)) {
-                $0.signals.pressure == .critical
-            })
+            // The reading is the seconds of critical pressure that the strikes stand for.
+            arms.append(Arm(name: "critical pressure", reason: .pressure, limit: config.pressureCriticalSeconds,
+                            strikesNeeded: max(config.pressureCriticalSeconds / config.intervalSeconds, 1),
+                            tripped: { $0.signals.pressure == .critical }, value: { _, strikes in strikes * config.intervalSeconds }))
         }
         return arms
     }
 
-    func warnReasons(_ s: Sample) -> [String] {
+    /// The warning conditions of the config that hold for `s`, each with its text for a person.
+    func warnings(_ s: Sample) -> [(text: String, cause: Cause)] {
         let warnHeadroom = config.warnHeadroomGB > 0 ? config.warnHeadroomGB * 1_073_741_824 : Double(s.signals.ram)
-        var reasons: [String] = []
-        if s.tight && s.signals.occupancy >= config.warnOccupancy { reasons.append("compressor \(percent(s.signals.occupancy)) full") }
-        if s.tight && s.eta < config.warnEtaSeconds && s.signals.occupancy >= 0.3 { reasons.append("full in about \(Int(s.eta))s") }
-        if Double(s.signals.headroom) < warnHeadroom { reasons.append("\(gb(s.signals.headroom)) of swap headroom left") }
-        return reasons
+        var warnings: [(text: String, cause: Cause)] = []
+        if s.tight && s.signals.occupancy >= config.warnOccupancy {
+            warnings.append(("compressor \(percent(s.signals.occupancy)) full",
+                             Cause(reason: .compressor, value: s.signals.occupancy, limit: config.warnOccupancy)))
+        }
+        if s.tight && s.eta < config.warnEtaSeconds && s.signals.occupancy >= 0.3 {
+            warnings.append(("full in about \(Int(s.eta))s", Cause(reason: .timeToFull, value: s.eta, limit: config.warnEtaSeconds)))
+        }
+        if Double(s.signals.headroom) < warnHeadroom {
+            warnings.append(("\(gb(s.signals.headroom)) of swap headroom left",
+                             Cause(reason: .swapRoom, value: Double(s.signals.headroom), limit: warnHeadroom)))
+        }
+        return warnings
     }
 
     /// Feeds one reading through the policy. `victim` is called at most once, and only when
@@ -111,21 +165,24 @@ public struct Engine: Sendable {
             lastPressure = signals.pressure
         }
 
-        var fired: [Arm] = []
+        var fired: [(arm: Arm, cause: Cause)] = []
         for arm in arms {
             let count = arm.tripped(sample) ? (strikes[arm.name] ?? 0) + 1 : max((strikes[arm.name] ?? 0) - 0.5, 0)
             strikes[arm.name] = count
-            if count >= arm.strikesNeeded && (arm.strikesNeeded <= 1 || signals.time >= settleUntil) { fired.append(arm) }
+            if count >= arm.strikesNeeded && (arm.strikesNeeded <= 1 || signals.time >= settleUntil) {
+                fired.append((arm, Cause(reason: arm.reason, value: arm.value(sample, count), limit: arm.limit)))
+            }
         }
-        let reasons = warnReasons(sample)
+        let warnings = warnings(sample)
+        let reasons = warnings.map(\.text)
         let elevated = !fired.isEmpty || !reasons.isEmpty || signals.pressure > .normal || signals.occupancy >= 0.3
         let top = elevated ? victim() : nil
 
-        if !fired.isEmpty {
+        if let first = fired.first {
             strikes.removeAll()
-            let why = fired.map(\.name).joined(separator: ", ")
+            let why = fired.map(\.arm.name).joined(separator: ", ")
             if let job = top {
-                actions.append(.kill(job, reasons: why, immediate: fired.contains { $0.strikesNeeded <= 1 }))
+                actions.append(.kill(job, reasons: why, immediate: fired.contains { $0.arm.strikesNeeded <= 1 }, cause: first.cause))
                 history.removeAll()  // measure the fill rate afresh after the kill
                 settleUntil = signals.time + config.settleSeconds
                 agentToldAt[job.pgid] = nil
@@ -134,10 +191,10 @@ public struct Engine: Sendable {
                 actions.append(.log("\(why), but no job of a coding agent is over \(config.minSizeGB)GB; nothing to kill"))
                 reportedNoVictim = true
             }
-        } else if !reasons.isEmpty {
+        } else if let first = warnings.first {
             if signals.time - warnedAt >= Engine.rewarnSeconds {
                 warnedAt = signals.time
-                actions.append(.warn(top, reasons: reasons.joined(separator: ", ")))
+                actions.append(.warn(top, reasons: reasons.joined(separator: ", "), cause: first.cause))
             }
             if config.agentsEnabled, let job = top, job.agent != nil,
                signals.time - (agentToldAt[job.pgid] ?? -.infinity) >= Engine.rewarnSeconds {
@@ -147,7 +204,7 @@ public struct Engine: Sendable {
         } else {
             reportedNoVictim = false
         }
-        return Tick(sample: sample, top: top, actions: actions)
+        return Tick(sample: sample, top: top, level: warnings.isEmpty ? .ok : .tight, actions: actions)
     }
 
     func derive(_ signals: Signals) -> Sample {

@@ -53,6 +53,10 @@ kill    occupancy ≥ 92% or headroom < 2 GB                      immediately
 - **Everything is recorded.** One line per second in `~/.local/state/oomguard/samples.tsv`, and
   every warning and kill with its reason in `events.log`. A gap in the samples means the guard
   itself was not running.
+- **Programs can read it too.** `events.jsonl` has one JSON object for each kill and warning,
+  with a reason code and numbers and no text from a process. `status.json` has the level (`ok`
+  or `tight`), the room for swap and the biggest job under an agent. The guard itself tells an
+  agent nothing: a hook or a plugin of the agent reads these files.
 
 Why these signals and not "memory pressure" or "free memory": [docs/RESEARCH.md](docs/RESEARCH.md).
 

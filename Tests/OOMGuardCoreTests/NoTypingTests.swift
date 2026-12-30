@@ -13,7 +13,7 @@ import Testing
         }
         let job = job(agent: Agent(pid: 300, name: "claude", tty: "ttys004"))
 
-        runner.perform(.warn(job, reasons: "compressor 62% full"), sample: sample())
+        runner.perform(.warn(job, reasons: "compressor 62% full", cause: someCause), sample: sample())
         runner.perform(.agentJob(job), sample: sample())
 
         #expect(fake.launched.map(\.first) == ["/usr/bin/osascript", "/bin/sh"])
@@ -28,7 +28,7 @@ import Testing
         let runner = runner(fake, directory: directory)
         let job = job(agent: Agent(pid: 300, name: "claude", tty: "ttys004"))
 
-        runner.perform(.warn(job, reasons: "compressor 62% full"), sample: sample())
+        runner.perform(.warn(job, reasons: "compressor 62% full", cause: someCause), sample: sample())
         runner.perform(.agentJob(job), sample: sample())
 
         #expect(fake.launched.isEmpty)
