@@ -104,7 +104,7 @@ extension Jobs {
             return Job(pgid: job.targets.contains(-main.pgid) ? main.pgid : main.pid,
                        bytes: job.members.reduce(0) { $0 + $1.footprint }, processes: job.members.count,
                        leader: biggest.name, command: argv.isEmpty ? biggest.name : argv.joined(separator: " "),
-                       tier: .normal, agent: agent, targets: job.targets.sorted(), startedByAgent: true, livePid: main.pid,
+                       tier: .normal, agent: agent, targets: job.targets.sorted(), root: owner.id, startedByAgent: true, livePid: main.pid,
                        toolCall: job.members.compactMap { launch($0).toolCall }.first)
         }.sorted { $0.bytes > $1.bytes }
     }

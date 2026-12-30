@@ -201,11 +201,15 @@ public final class Runner {
         }.first
     }
 
+    /// A job's command line is part of the message, and may hold anything: a line break would submit
+    /// half of it, an escape would interrupt the agent.
+    static func typeable(_ message: String) -> String {
+        String(message.map { $0.unicodeScalars.contains(where: CharacterSet.controlCharacters.union(.newlines).contains) ? " " : $0 })
+    }
+
     func sendToPane(_ pane: String, message: String) {
         guard let tmux else { return }
-        // A line break in the job's command line would submit half a message.
-        let line = String(message.map { $0.isNewline || $0 == "\t" ? " " : $0 })
-        _ = shell(tmux, ["send-keys", "-t", pane, "-l", line])
+        _ = shell(tmux, ["send-keys", "-t", pane, "-l", Runner.typeable(message)])
         Thread.sleep(forTimeInterval: 0.3)
         _ = shell(tmux, ["send-keys", "-t", pane, "Enter"])
     }

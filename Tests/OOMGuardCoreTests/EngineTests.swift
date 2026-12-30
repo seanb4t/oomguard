@@ -258,6 +258,24 @@ func limitWarnings(_ config: Config = Config(), seconds: Int = 1, _ sizes: (Int)
     #expect(limitWarnings(seconds: 2000) { [(100..<1000).contains($0) ? 1 : 5] } == [0, 0])
 }
 
+@Test func aJobIsTheSameJobWhicheverOfItsProcessesIsBiggest() {
+    // The harness starts an agent, so its shell is spared and the job has no process group of its own.
+    func jobs(at second: Int) -> [Job] {
+        agentJobs([
+            proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+            proc(401, ppid: 400, pgid: 400, "python3.13"), proc(402, ppid: 401, pgid: 400, "claude"),
+        ] + (0..<4).map { proc(410 + $0, ppid: 401, pgid: 400, "worker", gb: Int32(second % 4) == $0 ? 1.5 : 1.2) })
+    }
+    var config = Config()
+    config.agentJobMaxGB = 6
+    var engine = Engine(config: config)
+    #expect((0..<60).filter { engine.nearAgentLimit(jobs(at: $0), at: Double($0)) != nil } == [0])
+    config.agentJobMaxGB = 4
+    config.dryRun = true
+    engine = Engine(config: config)
+    #expect((0..<60).filter { engine.overAgentLimit(jobs(at: $0), at: Double($0)) != nil } == [0])
+}
+
 @Test func anOrphanNearALimitDoesNotHideAJobWhoseAgentIsKnown() {
     var config = Config()
     config.agentJobMaxGB = 6

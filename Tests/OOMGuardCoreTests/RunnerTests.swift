@@ -20,3 +20,7 @@ import Testing
         #expect(leftover == nil)
     }
 }
+
+@Test func aMessageCannotPressKeysInTheAgentsPane() {
+    #expect(Runner.typeable("python -c 'a\nb\r\nc\td' \u{1B}[A \u{03} é 日本") == "python -c 'a b c d'  [A   é 日本")
+}
