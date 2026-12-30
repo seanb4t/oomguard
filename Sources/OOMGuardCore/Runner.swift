@@ -1,8 +1,27 @@
 import Darwin
 import Foundation
 
+/// The calls that read other processes and signal them. Tests replace them.
+struct Machine {
+    var processes: () -> [ProcessInfoRecord] = { System.processes() }
+    var path: (Int32) -> String? = System.path
+    var arguments: (Int32) -> [String] = System.arguments
+    var groupMembers: (Int32) -> [Int32] = System.groupMembers
+    /// Sends `signal` to process `id`, or to process group `id`. False if nothing took it.
+    var send: (_ id: Int32, _ group: Bool, _ signal: Int32) -> Bool = { id, group, signal in
+        (group ? Darwin.killpg(id, signal) : Darwin.kill(id, signal)) == 0
+    }
+}
+
+/// What a kill signals: a whole process group, or processes one by one.
+enum Target: Equatable {
+    case group(Int32)
+    case processes([Int32])
+}
+
 /// Carries out the engine's actions: sampling, scanning, signals, notifications, tmux and hooks.
 public final class Runner {
+    var machine = Machine()
     let config: Config
     var engine: Engine
     let rules: Rules
@@ -22,7 +41,7 @@ public final class Runner {
     /// `protection` says what happened to the guard's own jetsam band, for the start-up line.
     public func run(protection: String? = nil) -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
-        log("oomguard started (pid \(getpid())\(config.dryRun ? ", dry run" : "")); kills the biggest job over "
+        log("oomguard started (pid \(getpid())\(config.dryRun ? ", dry run" : "")); kills the biggest job of a coding agent over "
             + "\(config.minSizeGB)GB at \(percent(config.killOccupancy)) compressor occupancy, under "
             + "\(Int(config.killEtaSeconds))s to full, or under \(config.killHeadroomGB)GB of swap headroom")
         if let protection { log(protection) }
@@ -38,17 +57,40 @@ public final class Runner {
         }
     }
 
-    /// Kill candidates, best first, with the owning agent resolved for the first one.
+    /// Kill candidates, best first: the jobs that have a coding agent above them.
     public func candidates(minBytes: UInt64? = nil) -> [Job] {
-        let processes = System.processes()
-        var jobs = Jobs.build(
-            processes: processes, ownPgid: ownPgid,
+        Jobs.build(
+            processes: machine.processes(), ownPgid: ownPgid,
             minBytes: minBytes ?? UInt64(config.minSizeGB * 1_073_741_824), rules: rules,
-            arguments: System.arguments)
-        if !jobs.isEmpty {
-            jobs[0].agent = Jobs.agent(for: jobs[0], processes: processes, names: config.agentNames, arguments: System.arguments)
+            isAgent: agentFinder().isAgent, arguments: machine.arguments)
+    }
+
+    func agentFinder() -> AgentFinder { AgentFinder(patterns: rules.agents, path: machine.path) }
+
+    /// What a kill of `job` can signal now. An agent gets no signal, and a group that holds an
+    /// agent is never signaled as a whole. The check runs again here, because a process of the
+    /// job can become an agent between the scan and the kill.
+    func target(of job: Job) -> Target? {
+        let finder = agentFinder()
+        if let members = job.members {
+            let allowed = members.filter { !finder.isAgent($0) }
+            return allowed.isEmpty ? nil : .processes(allowed)
         }
-        return jobs
+        return machine.groupMembers(job.pgid).contains(where: finder.isAgent) ? nil : .group(job.pgid)
+    }
+
+    func send(_ signal: Int32, to target: Target) {
+        switch target {
+        case .group(let pgid): _ = machine.send(pgid, true, signal)
+        case .processes(let pids): for pid in pids { _ = machine.send(pid, false, signal) }
+        }
+    }
+
+    func alive(_ target: Target) -> Bool {
+        switch target {
+        case .group(let pgid): machine.send(pgid, true, 0)
+        case .processes(let pids): pids.contains { machine.send($0, false, 0) }
+        }
     }
 
     func log(_ message: String) { recorder.event(message) }
@@ -84,30 +126,38 @@ public final class Runner {
             notify("Would kill \(short(job)) (\(gb(job.bytes))). Dry run: nothing was killed.")
             return
         }
+        guard var target = target(of: job) else {
+            log("NO KILL of \(describe(job)): a coding agent is in it now; the next sample looks again [\(state)]")
+            return
+        }
         // Stop the job growing before anything else: stopping is instant and needs no memory.
-        Darwin.killpg(job.pgid, SIGSTOP)
+        send(SIGSTOP, to: target)
+        if case .processes(let stopped) = target {
+            // A process can fork between the scan and its stop. Its new children are in the job too.
+            let late = Jobs.descendants(of: stopped, pgid: job.pgid, processes: machine.processes(), isAgent: agentFinder().isAgent)
+            send(SIGSTOP, to: .processes(late))
+            target = .processes(stopped + late)
+        }
         log("KILL \(describe(job)) [\(state)]")
         if !immediate {
             hook(config.preKill, event: "pre_kill", job: job, wait: true)
             if config.termSeconds > 0 {
-                Darwin.killpg(job.pgid, SIGTERM)
-                Darwin.killpg(job.pgid, SIGCONT)  // a stopped process cannot run its SIGTERM handler
-                waitForExit(job.pgid, seconds: config.termSeconds)
+                send(SIGTERM, to: target)
+                send(SIGCONT, to: target)  // a stopped process cannot run its SIGTERM handler
+                waitForExit(target, seconds: config.termSeconds)
             }
         }
-        Darwin.killpg(job.pgid, SIGKILL)
-        waitForExit(job.pgid, seconds: 10)
-        if groupAlive(job.pgid) { log("group \(job.pgid) still has processes 10s after SIGKILL") }
+        send(SIGKILL, to: target)
+        waitForExit(target, seconds: 10)
+        if alive(target) { log("group \(job.pgid) still has processes of the job 10s after SIGKILL") }
         notify("Killed \(short(job)) (\(gb(job.bytes))) before this Mac ran out of memory.")
         hook(config.postKill, event: "post_kill", job: job)
     }
 
-    func waitForExit(_ pgid: Int32, seconds: Double) {
+    func waitForExit(_ target: Target, seconds: Double) {
         let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline, groupAlive(pgid) { Thread.sleep(forTimeInterval: 0.1) }
+        while Date() < deadline, alive(target) { Thread.sleep(forTimeInterval: 0.1) }
     }
-
-    func groupAlive(_ pgid: Int32) -> Bool { Darwin.killpg(pgid, 0) == 0 }
 
     // MARK: agents
 
@@ -205,5 +255,5 @@ func short(_ job: Job) -> String {
 }
 
 public func describe(_ job: Job) -> String {
-    "\(gb(job.bytes)) group \(job.pgid) (\(job.processes) processes): \(job.command.prefix(160))"
+    "\(gb(job.bytes)) \(job.members == nil ? "group" : "part of group") \(job.pgid) (\(job.processes) processes): \(job.command.prefix(160))"
 }

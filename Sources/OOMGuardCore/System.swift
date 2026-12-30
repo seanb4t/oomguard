@@ -78,6 +78,20 @@ public enum System {
         return ok == 0 ? info.ri_phys_footprint : 0
     }
 
+    /// The path of the program that `pid` runs, as the kernel reports it. nil if unreadable.
+    public static func path(_ pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
+    }
+
+    /// The processes that are in process group `pgid` now.
+    public static func groupMembers(_ pgid: Int32) -> [Int32] {
+        var pids = [Int32](repeating: 0, count: 4096)
+        let count = pids.withUnsafeMutableBytes { proc_listpgrppids(pgid, $0.baseAddress, Int32($0.count)) }
+        guard count > 0 else { return [] }
+        return pids.prefix(min(Int(count), pids.count)).filter { $0 > 0 }
+    }
+
     /// argv of `pid`, via KERN_PROCARGS2. Empty if unreadable.
     public static func arguments(_ pid: Int32) -> [String] {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]

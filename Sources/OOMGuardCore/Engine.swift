@@ -25,7 +25,7 @@ public struct Sample: Equatable, Sendable {
 
 public struct Tick: Sendable {
     public var sample: Sample
-    /// The biggest kill candidate, looked up only while something is elevated.
+    /// The biggest kill candidate (a job of a coding agent), looked up only while something is elevated.
     public var top: Job?
     public var actions: [Action]
 }
@@ -130,7 +130,7 @@ public struct Engine: Sendable {
                 agentToldAt[job.pgid] = nil
                 reportedNoVictim = false
             } else if !reportedNoVictim {
-                actions.append(.log("\(why), but no job is over \(config.minSizeGB)GB; nothing to kill"))
+                actions.append(.log("\(why), but no job of a coding agent is over \(config.minSizeGB)GB; nothing to kill"))
                 reportedNoVictim = true
             }
         } else if !reasons.isEmpty {

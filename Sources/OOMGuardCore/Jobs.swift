@@ -1,15 +1,16 @@
 import Foundation
 
-/// The coding agent (Claude Code, Codex, ...) whose shell started a job.
+/// The coding agent (Claude Code, Codex, ...) above a job.
 public struct Agent: Equatable, Sendable {
     public let pid: Int32
     public let name: String
     public let tty: String?
 }
 
-/// A process group: the kernel's notion of a job. Shells, Claude and Codex start every
-/// command in its own group, so a worker pool is one job and the agent that launched it
-/// is another. Killing a group is one `killpg`, which also reaches detached children.
+/// What the guard can kill: processes that a coding agent started. Shells, Claude and Codex
+/// start every command in its own process group, so a worker pool is one job, and one `killpg`
+/// reaches it with its detached children. A group that also holds an agent is never one job;
+/// see `Jobs.build`.
 public struct Job: Equatable, Sendable {
     public let pgid: Int32
     public let bytes: UInt64
@@ -18,6 +19,9 @@ public struct Job: Equatable, Sendable {
     public let command: String
     public var tier: Tier
     public var agent: Agent?
+    /// nil: the job is its whole process group. Otherwise the group also holds an agent, the
+    /// job is only these processes, and they are signaled one by one.
+    public var members: [Int32]? = nil
 
     /// Kill order, like oom_score_adj collapsed to three bands.
     public enum Tier: Int, Comparable, Sendable {
@@ -30,12 +34,14 @@ public struct Rules: Sendable {
     let prefer: [NSRegularExpression]
     let avoid: [NSRegularExpression]
     let never: [NSRegularExpression]
+    let agents: [NSRegularExpression]
 
     public init(_ config: Config) {
         func compile(_ patterns: [String]) -> [NSRegularExpression] { patterns.compactMap { try? NSRegularExpression(pattern: $0) } }
         prefer = compile(config.prefer)
         avoid = compile(config.avoid)
         never = compile(config.never)
+        agents = compile(config.agentPaths)
     }
 
     /// nil means never kill.
@@ -50,45 +56,114 @@ public struct Rules: Sendable {
     }
 }
 
+/// Tells which processes are coding agents: those whose program path matches a pattern of
+/// `agents.paths`. It remembers its answers, so make a new one for each scan.
+public final class AgentFinder {
+    let patterns: [NSRegularExpression]
+    let path: (Int32) -> String?
+    var answers: [Int32: Bool] = [:]
+
+    public init(patterns: [NSRegularExpression], path: @escaping (Int32) -> String?) {
+        self.patterns = patterns
+        self.path = path
+    }
+
+    public func isAgent(_ pid: Int32) -> Bool {
+        if let answer = answers[pid] { return answer }
+        let answer = path(pid).map { text in
+            patterns.contains { $0.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
+        } ?? false
+        answers[pid] = answer
+        return answer
+    }
+}
+
 public enum Jobs {
-    /// Groups `processes` into jobs at least `minBytes` big, largest kill-candidate first.
-    /// `arguments` is only called for those, so a scan stays cheap.
+    /// Turns `processes` into the jobs that have an agent above them and are at least
+    /// `minBytes` big, largest kill-candidate first. A job with no agent above it is never a
+    /// candidate, whatever its size.
+    ///
+    /// A process group with no agent in it is one job, and the agent above its leader is its
+    /// agent. A group that holds an agent is split, because a signal to the group would reach
+    /// the agent: each child of such an agent is one job with the processes below it in the
+    /// group, and the processes of the group that are below none of its agents are one more
+    /// job. `arguments` is only called for jobs that are big enough.
     public static func build(
         processes: [ProcessInfoRecord], ownPgid: Int32, minBytes: UInt64, rules: Rules,
-        arguments: (Int32) -> [String]
+        isAgent: (Int32) -> Bool, arguments: (Int32) -> [String]
     ) -> [Job] {
-        var members: [Int32: [ProcessInfoRecord]] = [:]
-        for p in processes where p.pgid != ownPgid && p.pgid > 1 { members[p.pgid, default: []].append(p) }
+        let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
+        var groups: [Int32: [ProcessInfoRecord]] = [:]
+        for p in processes where p.pgid != ownPgid && p.pgid > 1 { groups[p.pgid, default: []].append(p) }
+
+        /// The nearest agent above `pid`, and the child of that agent on the way down to `pid`.
+        func above(_ pid: Int32) -> (agent: ProcessInfoRecord, child: Int32)? {
+            var child = pid
+            var current = byPid[pid]?.ppid
+            var hops = 0
+            while let parent = current, parent > 1, let record = byPid[parent], hops < 64 {
+                if isAgent(parent) { return (record, child) }
+                child = parent
+                current = record.ppid
+                hops += 1
+            }
+            return nil
+        }
+
         var jobs: [Job] = []
-        for (pgid, group) in members {
-            let bytes = group.reduce(UInt64(0)) { $0 + $1.footprint }
-            guard bytes >= minBytes else { continue }
-            let leader = group.first { $0.pid == pgid } ?? group.max { $0.footprint < $1.footprint }!
+        /// Adds `members` as one job if it is big enough, has an agent above it and no rule spares it.
+        func add(_ members: [ProcessInfoRecord], pgid: Int32, lead: ProcessInfoRecord?, agent: ProcessInfoRecord?, wholeGroup: Bool) {
+            let bytes = members.reduce(UInt64(0)) { $0 + $1.footprint }
+            guard bytes >= minBytes, let leader = lead ?? members.max(by: { $0.footprint < $1.footprint }),
+                  let agent = agent ?? above(leader.pid)?.agent else { return }
             let argv = arguments(leader.pid)
             let command = argv.isEmpty ? leader.name : argv.joined(separator: " ")
-            guard let tier = rules.tier(leader: leader.name, command: command) else { continue }
-            jobs.append(Job(pgid: pgid, bytes: bytes, processes: group.count, leader: leader.name,
-                            command: command, tier: tier, agent: nil))
+            guard let tier = rules.tier(leader: leader.name, command: command) else { return }
+            jobs.append(Job(pgid: pgid, bytes: bytes, processes: members.count, leader: leader.name, command: command, tier: tier,
+                            agent: Agent(pid: agent.pid, name: agent.name, tty: agent.tty),
+                            members: wholeGroup ? nil : members.map(\.pid).sorted()))
+        }
+
+        for (pgid, group) in groups {
+            guard group.reduce(UInt64(0), { $0 + $1.footprint }) >= minBytes else { continue }
+            let agentsInside = Set(group.map(\.pid).filter(isAgent))
+            if agentsInside.isEmpty {
+                add(group, pgid: pgid, lead: group.first { $0.pid == pgid }, agent: nil, wholeGroup: true)
+                continue
+            }
+            var below: [Int32: (agent: ProcessInfoRecord, members: [ProcessInfoRecord])] = [:]
+            var rest: [ProcessInfoRecord] = []
+            for p in group where !agentsInside.contains(p.pid) {
+                if let (agent, child) = above(p.pid), agentsInside.contains(agent.pid) {
+                    below[child, default: (agent, [])].members.append(p)
+                } else {
+                    rest.append(p)
+                }
+            }
+            for (child, entry) in below {
+                add(entry.members, pgid: pgid, lead: entry.members.first { $0.pid == child }, agent: entry.agent, wholeGroup: false)
+            }
+            add(rest, pgid: pgid, lead: rest.first { $0.pid == pgid }, agent: nil, wholeGroup: false)
         }
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
     }
 
-    /// The nearest ancestor of the job's leader that is a coding agent.
-    public static func agent(
-        for job: Job, processes: [ProcessInfoRecord], names: [String], arguments: (Int32) -> [String]
-    ) -> Agent? {
-        guard !names.isEmpty else { return nil }
-        let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
-        var current = byPid[job.pgid]?.ppid ?? processes.first { $0.pgid == job.pgid }?.ppid
-        var hops = 0
-        while let pid = current, pid > 1, let record = byPid[pid], hops < 32 {
-            let argv0 = arguments(pid).first.map { ($0 as NSString).lastPathComponent } ?? ""
-            if let name = names.first(where: { $0 == record.name || $0 == argv0 }) {
-                return Agent(pid: pid, name: name, tty: record.tty)
+    /// The processes of group `pgid` that are below `pids`, are not in `pids` and are no agent:
+    /// what a process forked between the scan and its stop.
+    public static func descendants(
+        of pids: [Int32], pgid: Int32, processes: [ProcessInfoRecord], isAgent: (Int32) -> Bool
+    ) -> [Int32] {
+        var known = Set(pids)
+        var found: [Int32] = []
+        var grew = true
+        while grew {
+            grew = false
+            for p in processes where p.pgid == pgid && !known.contains(p.pid) && known.contains(p.ppid) && !isAgent(p.pid) {
+                known.insert(p.pid)
+                found.append(p.pid)
+                grew = true
             }
-            current = record.ppid
-            hops += 1
         }
-        return nil
+        return found
     }
 }

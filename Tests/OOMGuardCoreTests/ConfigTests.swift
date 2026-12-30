@@ -39,7 +39,7 @@ import Testing
     [kill]
     term_seconds = 1
     [agents]
-    names = ["claude"]
+    paths = ["/claude$"]
     [notify]
     enabled = false
     [recorder]
@@ -57,7 +57,7 @@ import Testing
     #expect(config.minSizeGB == 3)
     #expect(config.never == Config.defaultNever + ["^Xcode$"])
     #expect(config.termSeconds == 1)
-    #expect(config.agentNames == ["claude"])
+    #expect(config.agentPaths == ["/claude$"])
     #expect(config.notifications == false)
     #expect(config.recorderEnabled == false)
     #expect(config.recorderMaxMB == 10)

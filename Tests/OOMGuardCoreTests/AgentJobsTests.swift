@@ -1,0 +1,208 @@
+import Darwin
+import Foundation
+import Testing
+@testable import OOMGuardCore
+
+/// A process table that a test makes up, and a record of the signals that a kill sends to it.
+final class FakeMachine {
+    var table: [ProcessInfoRecord]
+    var paths: [Int32: String]
+    var sent: [Sent] = []
+    /// Called just before each signal is recorded.
+    var beforeSignal: (Sent) -> Void = { _ in }
+
+    struct Sent: Equatable {
+        let id: Int32
+        let group: Bool
+        let signal: Int32
+    }
+
+    init(_ table: [ProcessInfoRecord], paths: [Int32: String]) {
+        self.table = table
+        self.paths = paths
+    }
+
+    var machine: Machine {
+        Machine(
+            processes: { self.table }, path: { self.paths[$0] }, arguments: { _ in [] },
+            groupMembers: { pgid in self.table.filter { $0.pgid == pgid }.map(\.pid) },
+            send: { id, group, signal in
+                guard signal != 0 else { return false }  // a probe: every process is gone at once
+                let sent = Sent(id: id, group: group, signal: signal)
+                self.beforeSignal(sent)
+                self.sent.append(sent)
+                return true
+            })
+    }
+
+    func signaled(_ signal: Int32) -> [Int32] { sent.filter { $0.signal == signal && !$0.group }.map(\.id) }
+    func signaledGroups(_ signal: Int32) -> [Int32] { sent.filter { $0.signal == signal && $0.group }.map(\.id) }
+}
+
+/// A runner on a made-up machine. It notifies nobody and keeps its files in `directory`.
+func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> Void = { _ in }) -> Runner {
+    var config = Config()
+    config.notifications = false
+    change(&config)
+    let runner = Runner(config: config, directory: directory)
+    runner.machine = fake.machine
+    return runner
+}
+
+@Suite struct AgentJobsTests {
+    @Test func theBiggestJobOfTheUserIsSparedWhenNoAgentStartedIt() {
+        let processes = [
+            proc(50, ppid: 1, pgid: 50, "Browser", gb: 20),
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "python3", gb: 3),
+        ]
+        #expect(build(processes).map(\.pgid) == [400])
+    }
+
+    @Test func noJobUnderAnAgentMeansNoCandidate() {
+        let processes = [
+            proc(50, ppid: 1, pgid: 50, "Browser", gb: 20),
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "python3", gb: 1),
+        ]
+        #expect(build(processes).isEmpty)
+    }
+
+    @Test func aProcessNameIsNotEnoughToBeAnAgent() {
+        let processes = [proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "python3", gb: 3)]
+        #expect(build(processes, paths: [300: "/tmp/claude"]).isEmpty)
+        #expect(build(processes, paths: [300: "/tmp/claude/versions/bundles/x/claude.app/Contents/MacOS/other"]).isEmpty)
+        #expect(build(processes, paths: [300: claudePath]).map(\.pgid) == [400])
+        #expect(build(processes, paths: [300: "/Users/dev/.local/share/claude/versions/2.1.296"]).map(\.pgid) == [400])
+        #expect(build(processes, paths: [300: codexPath]).map(\.pgid) == [400])
+    }
+
+    @Test func aJobWhoseAgentEndedIsNotChosen() {
+        let processes = [proc(400, ppid: 1, pgid: 400, "python3", gb: 30)]
+        #expect(build(processes).isEmpty)
+    }
+
+    @Test func aCommandInItsOwnGroupIsOneJob() throws {
+        let processes = [proc(300, ppid: 1, pgid: 300, "2.1.296"), proc(400, ppid: 300, pgid: 400, "zsh")]
+            + (0..<6).map { proc(410 + $0, ppid: 400, pgid: 400, "worker", gb: 1) }
+        let job = try #require(build(processes).first)
+        #expect(job.pgid == 400)
+        #expect(job.processes == 7)
+        #expect(job.bytes == processes.dropFirst().reduce(UInt64(0)) { $0 + $1.footprint })
+        #expect(job.members == nil)
+    }
+
+    @Test func twoChildrenInTheGroupOfTheAgentAreNotAddedTogether() {
+        let processes = [
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(301, ppid: 300, pgid: 300, "node", gb: 1.5),
+            proc(302, ppid: 300, pgid: 300, "node", gb: 1.5),
+        ]
+        #expect(build(processes).isEmpty)
+    }
+
+    @Test func aBigChildInTheGroupOfTheAgentDiesAndTheAgentGetsNoSignal() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296", gb: 0.4),
+            proc(301, ppid: 300, pgid: 300, "codegraph", gb: 30),
+            proc(302, ppid: 301, pgid: 300, "codegraph-worker", gb: 1),
+            proc(303, ppid: 300, pgid: 300, "node", gb: 0.2),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+
+        let job = try #require(runner.candidates().first)
+        #expect(job.members == [301, 302])
+        #expect(job.agent?.pid == 300)
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.signaled(SIGKILL) == [301, 302])
+        #expect(fake.sent.allSatisfy { !$0.group && $0.id != 300 && $0.id != 303 })
+    }
+
+    @Test func aJobUnderAnAgentUnderAnAgentDiesAndNeitherAgentGetsASignal() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "codex"),
+            proc(500, ppid: 400, pgid: 500, "zsh"),
+            proc(501, ppid: 500, pgid: 500, "python3", gb: 30),
+        ], paths: [300: claudePath, 400: codexPath])
+        let runner = runner(fake, directory: directory)
+
+        let job = try #require(runner.candidates().first)
+        #expect(job.agent?.pid == 400)
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.signaledGroups(SIGKILL) == [500])
+        #expect(fake.sent.allSatisfy { $0.group && $0.id == 500 })
+    }
+
+    @Test func aGroupThatHoldsAnotherAgentIsSignaledProcessByProcess() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh"),                 // the command of the outer agent
+            proc(401, ppid: 400, pgid: 400, "codex", gb: 0.3),      // an inner agent in the same group
+            proc(402, ppid: 400, pgid: 400, "python3", gb: 30),     // the runaway, next to it
+            proc(403, ppid: 401, pgid: 400, "node", gb: 0.2),       // below the inner agent
+        ], paths: [300: claudePath, 401: codexPath])
+        let runner = runner(fake, directory: directory)
+
+        let job = try #require(runner.candidates().first)
+        #expect(job.members == [400, 402])
+        #expect(job.agent?.pid == 300)
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.signaled(SIGKILL) == [400, 402])
+        #expect(fake.sent.allSatisfy { !$0.group && $0.id != 401 && $0.id != 403 && $0.id != 300 })
+    }
+
+    @Test func aGroupThatGainedAnAgentAfterTheScanGetsNoSignal() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh", gb: 30),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+        let job = try #require(runner.candidates().first)
+        #expect(job.members == nil)
+
+        fake.paths[400] = codexPath  // the shell ran `exec codex`
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.sent.isEmpty)
+    }
+
+    @Test func aChildForkedAfterTheScanDiesWithItsJob() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(301, ppid: 300, pgid: 300, "codegraph", gb: 30),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+        let job = try #require(runner.candidates().first)
+
+        fake.table.append(proc(305, ppid: 301, pgid: 300, "codegraph-worker", gb: 4))
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.signaled(SIGSTOP) == [301, 305])
+        #expect(fake.signaled(SIGKILL) == [301, 305])
+    }
+
+    @Test func aBadAgentPatternIsAConfigError() {
+        #expect(throws: ConfigError.self) { try Config(toml: parseTOML("[agents]\npaths = [\"(unclosed\"]")) }
+        #expect(throws: ConfigError.self) { try Config(toml: parseTOML("[agents]\nnames = [\"claude\"]")) }
+    }
+
+    @Test func theKernelNamesThisProcessAndItsGroup() throws {
+        let path = try #require(System.path(getpid()))
+        #expect(FileManager.default.isExecutableFile(atPath: path))
+        #expect(System.groupMembers(getpgrp()).contains(getpid()))
+    }
+}

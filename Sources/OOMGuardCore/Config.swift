@@ -56,8 +56,9 @@ public struct Config: Equatable, Sendable {
 
     // [agents]
     public var agentsEnabled = true
-    /// Executable names of coding agents (matched against argv[0] and the process name).
-    public var agentNames: [String] = ["claude", "codex"]
+    /// Regexes for the path of a coding agent's program, as the kernel reports it. Only a job
+    /// below such a process can be killed, and the process itself never gets a signal.
+    public var agentPaths: [String] = Config.defaultAgentPaths
     /// Typed into the agent's tmux pane at the warning stage. Placeholders: {size} {command} {pgid}.
     public var agentMessage = Config.defaultAgentMessage
     /// tmux binary; empty means search the usual Homebrew and system locations.
@@ -87,6 +88,15 @@ public struct Config: Equatable, Sendable {
     public static let defaultNever = [
         "^(tmux|tmux: server)$", "^(alacritty|Alacritty|iTerm2|Terminal|WezTerm|wezterm-gui|kitty|ghostty|Ghostty|Warp)$",
         "^(Finder|Dock|SystemUIServer|loginwindow|WindowManager|ControlCenter)$", "^oomguard$",
+    ]
+
+    /// Claude Code's native install, which runs from ~/.local/share/claude/versions/<version>
+    /// or from an app bundle below versions/bundles, and a program file named codex. A process
+    /// name is not used: any process can take one.
+    public static let defaultAgentPaths = [
+        "/claude/versions/[^/]+$",
+        "/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
+        "/codex$",
     ]
 
     public static let defaultAgentMessage =
@@ -187,7 +197,7 @@ extension Config {
         never = try strings("victim.never", never) + strings("victim.never_extra", [])
         termSeconds = try number("kill.term_seconds", termSeconds)
         agentsEnabled = try bool("agents.enabled", agentsEnabled)
-        agentNames = try strings("agents.names", agentNames)
+        agentPaths = try strings("agents.paths", agentPaths)
         agentMessage = try string("agents.message", agentMessage)
         tmuxPath = try string("agents.tmux", tmuxPath)
         notifications = try bool("notify.enabled", notifications)
@@ -202,7 +212,7 @@ extension Config {
         if let unknown = values.keys.sorted().first {
             throw ConfigError(description: "unknown key \(unknown)")
         }
-        for pattern in prefer + avoid + never where (try? NSRegularExpression(pattern: pattern)) == nil {
+        for pattern in prefer + avoid + never + agentPaths where (try? NSRegularExpression(pattern: pattern)) == nil {
             throw ConfigError(description: "invalid regex \(pattern)")
         }
         let nonNegative = [killEtaSeconds, killHeadroomGB, killHeadroomNowGB, pressureCriticalSeconds, warnEtaSeconds,

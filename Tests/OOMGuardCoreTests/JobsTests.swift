@@ -8,7 +8,7 @@ func proc(_ pid: Int32, ppid: Int32, pgid: Int32, _ name: String, gb: Double = 0
 }
 
 /// The 2026-10-10 crash: a Claude session ran `timeout python3 make_dataset.py`, which
-/// started ten ~5GB workers in their own process group.
+/// started ten ~5GB workers in their own process group. The same session also runs a build.
 let crash: [ProcessInfoRecord] = [
     proc(100, ppid: 1, pgid: 100, "tmux"),
     proc(200, ppid: 100, pgid: 200, "fish", tty: "ttys004"),
@@ -18,55 +18,69 @@ let crash: [ProcessInfoRecord] = [
     proc(401, ppid: 400, pgid: 401, "gtimeout", tty: "ttys004"),
     proc(402, ppid: 401, pgid: 401, "Python", gb: 0.1, tty: "ttys004"),
 ] + (0..<10).map { proc(410 + $0, ppid: 402, pgid: 401, "Python", gb: 5.2, tty: "ttys004") }
-    + [proc(900, ppid: 1, pgid: 900, "OrbStack Helper", gb: 6)]
+    + [
+        proc(500, ppid: 300, pgid: 500, "zsh", tty: "ttys004"),
+        proc(501, ppid: 500, pgid: 500, "cargo", gb: 6, tty: "ttys004"),
+        proc(900, ppid: 1, pgid: 900, "OrbStack Helper", gb: 6),
+    ]
 
 let argv: [Int32: [String]] = [
     300: ["claude", "--resume", "abc"],
     401: ["timeout", "3000", "python3", "make_dataset.py"],
+    500: ["zsh", "-c", "cargo build"],
     900: ["/Applications/OrbStack.app/Contents/MacOS/OrbStack Helper", "vmgr"],
 ]
 
-func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB: Double = 2) -> [Job] {
-    Jobs.build(processes: processes, ownPgid: 1, minBytes: UInt64(minGB * Double(GB)), rules: Rules(config)) { argv[$0] ?? [] }
+/// The program paths that the kernel reports. Only these decide what an agent is.
+let claudePath = "/Users/dev/.local/share/claude/versions/bundles/2.1.296@2e91923ba1d1.458a5791/claude.app/Contents/MacOS/claude"
+let codexPath = "/opt/homebrew/Caskroom/codex/0.180.0/bin/codex"
+
+func finder(_ paths: [Int32: String], _ config: Config = Config()) -> AgentFinder {
+    AgentFinder(patterns: Rules(config).agents) { paths[$0] }
 }
 
-@Test func groupsWorkerPoolIntoOneJobAboveTheAgent() throws {
+func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB: Double = 2,
+           paths: [Int32: String] = [300: claudePath]) -> [Job] {
+    Jobs.build(processes: processes, ownPgid: 1, minBytes: UInt64(minGB * Double(GB)), rules: Rules(config),
+               isAgent: finder(paths, config).isAgent) { argv[$0] ?? [] }
+}
+
+@Test func groupsWorkerPoolIntoOneJobUnderTheAgent() throws {
     let jobs = build(crash)
-    #expect(jobs.map(\.pgid) == [401, 900])
+    #expect(jobs.map(\.pgid) == [401, 500])
     let pool = try #require(jobs.first)
     #expect(pool.processes == 12)
     #expect(pool.bytes > 52 * GB)
     #expect(pool.command == "timeout 3000 python3 make_dataset.py")
-}
-
-@Test func findsTheOwningAgentByArgv() throws {
-    let pool = try #require(build(crash).first)
-    let agent = Jobs.agent(for: pool, processes: crash, names: ["claude", "codex"]) { argv[$0] ?? [] }
-    #expect(agent == Agent(pid: 300, name: "claude", tty: "ttys004"))
-    let orb = build(crash)[1]
-    #expect(Jobs.agent(for: orb, processes: crash, names: ["claude"]) { argv[$0] ?? [] } == nil)
+    #expect(pool.agent == Agent(pid: 300, name: "2.1.296", tty: "ttys004"))
+    #expect(pool.members == nil)
 }
 
 @Test func preferAvoidAndNeverReorderCandidates() {
     var config = Config()
     config.avoid = ["make_dataset"]
-    #expect(build(crash, config).map(\.pgid) == [900, 401])  // avoided job goes last despite its size
+    #expect(build(crash, config).map(\.pgid) == [500, 401])  // avoided job goes last despite its size
 
     config = Config()
-    config.prefer = ["OrbStack"]
-    #expect(build(crash, config).first?.pgid == 900)
+    config.prefer = ["cargo"]
+    #expect(build(crash, config).first?.pgid == 500)
 
     config = Config()
     config.never = ["^gtimeout$"]
-    #expect(build(crash, config).map(\.pgid) == [900])
+    #expect(build(crash, config).map(\.pgid) == [500])
 }
 
 @Test func defaultNeverListSparesTmuxAndSmallJobs() {
-    let processes = [proc(10, ppid: 1, pgid: 10, "tmux", gb: 3), proc(20, ppid: 1, pgid: 20, "small", gb: 1)]
-    #expect(build(processes).isEmpty)
+    let processes = [
+        proc(5, ppid: 1, pgid: 5, "2.1.296"),
+        proc(10, ppid: 5, pgid: 10, "tmux", gb: 3), proc(20, ppid: 5, pgid: 20, "small", gb: 1),
+    ]
+    #expect(build(processes, paths: [5: claudePath]).isEmpty)
 }
 
 @Test func ownGroupIsNeverACandidate() {
-    let processes = [proc(10, ppid: 1, pgid: 10, "oomguard-dev", gb: 3)]
-    #expect(Jobs.build(processes: processes, ownPgid: 10, minBytes: 0, rules: Rules(Config())) { _ in [] }.isEmpty)
+    let processes = [proc(5, ppid: 1, pgid: 5, "2.1.296"), proc(10, ppid: 5, pgid: 10, "oomguard-dev", gb: 3)]
+    let jobs = Jobs.build(processes: processes, ownPgid: 10, minBytes: 0, rules: Rules(Config()),
+                          isAgent: finder([5: claudePath]).isAgent) { _ in [] }
+    #expect(jobs.isEmpty)
 }

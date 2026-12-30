@@ -9,14 +9,15 @@ oomguard \(version): an early OOM killer for macOS.
 
 macOS does not kill a runaway job when memory runs out: it compresses, swaps, pauses apps
 and finally freezes. oomguard watches what the kernel actually runs out of (compressor
-space and room for swap) and kills the biggest job (process group) seconds before that.
-Coding agents (Claude Code, Codex) that started the job are warned earlier.
+space and room for swap) and kills the biggest job that a coding agent (Claude Code, Codex)
+started, seconds before that. A job with no coding agent above it is never killed, and
+neither is the agent itself.
 
 Usage: oomguard [command] [options]
 
 Commands:
   run       Watch memory and kill when needed (default; what the service runs)
-  status    Show the readings, the biggest jobs and which one would be killed
+  status    Show the readings, the biggest jobs of coding agents and which one would be killed
   log       Show recent events; -s/--samples shows the per-second readings instead
   exec      Run a command under a kernel-enforced memory cap:
               oomguard exec --max-gb 16 -- python3 train.py
@@ -168,18 +169,17 @@ case "status":
     let jobs = runner.candidates(minBytes: 256 * 1_048_576)
     let minBytes = UInt64(config.minSizeGB * 1_073_741_824)
     let victim = jobs.first { $0.bytes >= minBytes }
-    print("\nbiggest jobs (process groups):")
+    print("\nbiggest jobs of coding agents:")
     for job in jobs.prefix(10) {
         let mark = job.pgid == victim?.pgid ? "→" : " "
         let tier = job.tier == .normal ? "" : " [\(job.tier)]"
         print("\(mark) \(gb(job.bytes).padding(toLength: 7, withPad: " ", startingAt: 0)) \(String(job.processes).padding(toLength: 4, withPad: " ", startingAt: 0))procs  \(job.command.prefix(90))\(tier)")
     }
     if let victim {
-        let agent = Jobs.agent(for: victim, processes: System.processes(), names: config.agentNames, arguments: System.arguments)
         print("\n→ would be killed if memory ran out now"
-              + (agent.map { " (started by \($0.name), pid \($0.pid), which is warned first)" } ?? ""))
+              + (victim.agent.map { " (under the agent \($0.name), pid \($0.pid), which is warned first)" } ?? ""))
     } else {
-        print("\nno job is over \(config.minSizeGB)GB; nothing would be killed")
+        print("\nno job of a coding agent is over \(config.minSizeGB)GB; nothing would be killed")
     }
 
 case "log":
@@ -212,7 +212,8 @@ case "config":
     avoid:                     \(config.avoid)
     never:                     \(config.never)
     term_seconds:              \(config.termSeconds)
-    agents:                    \(config.agentsEnabled ? "\(config.agentNames)" : "off")
+    agent_paths:               \(config.agentPaths)
+    agent_warning:             \(config.agentsEnabled ? "on" : "off")
     notifications:             \(config.notifications)
     recorder:                  \(config.recorderEnabled ? "\(Config.stateDirectory), up to \(Int(config.recorderMaxMB))MB" : "off")
     jetsam_band:               \(config.jetsamBand == 0 ? "unchanged" : String(config.jetsamBand))

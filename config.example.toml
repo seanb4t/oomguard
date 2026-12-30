@@ -37,8 +37,17 @@ term_seconds = 0              # 0: SIGKILL at once. N: SIGTERM first, SIGKILL af
                               # The "immediately" triggers always SIGKILL.
 
 [agents]
+# Only a job that a coding agent started can be killed, and the agent itself never gets a signal.
+# An agent is a process whose program path, as the kernel reports it, matches one of these
+# regexes. The defaults are Claude Code's native install and a program file named codex. Anchor
+# them to your own install, for example with "^/Users/you/\\.local/share" at the start.
+# `oomguard status` shows which jobs the patterns find.
+paths = [
+  "/claude/versions/[^/]+$",
+  "/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
+  "/codex$",
+]
 enabled = true                # at the warning stage, tell the coding agent that started the biggest job
-names = ["claude", "codex"]   # agent executables, matched against argv[0] and process name
 tmux = ""                     # tmux binary; empty searches /opt/homebrew/bin, /usr/local/bin, /usr/bin
 # message = "..."             # typed into the agent's tmux pane; {size} {command} {pgid}
 
