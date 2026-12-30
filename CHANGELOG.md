@@ -8,6 +8,14 @@ The first release of the fork [seanb4t/oomguard](https://github.com/seanb4t/oomg
 - Only a job that a coding agent started can be killed. An agent is found by its program path
   (`agents.paths` replaces `agents.names`) and never gets a signal. A process whose program is
   unknown is spared like an agent.
+- Each process belongs to the nearest agent above it. A process group gets one signal only
+  if all of its processes belong to the same agent, and the guard checks that again just
+  before the kill. Every other group is signaled process by process. An orphan stays in the
+  job of the leader of its group while that leader lives.
+- A failed reading of the room for swap starts no kill. The room is then unknown, the log says
+  so, and `status.json` gives `headroom_bytes` as `null`.
+- The service log (stdout) names a job by its leader. The command line of a job is only in
+  `events.log`.
 - Nothing is typed into a terminal: the tmux code and the keys `agents.tmux` and
   `agents.message` are gone. `OOMGUARD_TMUX_PANE` and `OOMGUARD_MESSAGE` are no longer set for
   the `on_agent_job` hook.

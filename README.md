@@ -75,7 +75,15 @@ Each release of the fork has the arm64 program as `oomguard-<version>-darwin-arm
 with a checksum file and a build attestation. With [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:seanb4t/oomguard
+mise use -g --pin github:seanb4t/oomguard
+```
+
+`--pin` writes the exact version into the mise config, so a later release is installed only
+when you change that version. The guard can signal each of your processes: read the changes
+of a release before you take it. To check a download against the build of the fork:
+
+```sh
+gh attestation verify oomguard-<version>-darwin-arm64.tar.gz --repo seanb4t/oomguard
 ```
 
 The Homebrew formula in `packaging/` is the one of upstream and installs upstream.

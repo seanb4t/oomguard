@@ -148,3 +148,12 @@ fork writes the name of the leader of the job to stdout. `events.log` in the pri
 directory keeps the command line.
 
 Upstream: not offered yet. It applies to upstream as it is.
+
+## Say how to pin and check a release
+
+The README named an install with no version, so a new release of the fork was installed at
+the next upgrade. The fork names the install with a pinned version, and the command that
+checks a download against the build attestation. The changelog lists the changes of the five
+commits before this one.
+
+Upstream: fork only.
