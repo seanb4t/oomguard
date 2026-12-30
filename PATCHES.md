@@ -157,3 +157,13 @@ checks a download against the build attestation. The changelog lists the changes
 commits before this one.
 
 Upstream: fork only.
+
+## Give no orphan to an agent that leads its group
+
+The commit "Keep an orphan in the job of its living leader" also gave an orphan to an agent
+that leads the group of the orphan. A shell makes that group, and a wrapper can start a helper
+in it before the wrapper becomes the agent. That helper was never below the agent, and the
+guard was able to kill it. In the fork, an orphan in a group that an agent leads belongs to no
+agent. The leader of a group must also be in that group.
+
+Upstream: fork only. It builds on the agent rules of the fork.

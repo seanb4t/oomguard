@@ -174,20 +174,19 @@ public enum Jobs {
 
     /// The agent that `p` belongs to, and the child of that agent that starts the job of `p`:
     /// the nearest agent above `p`. An orphan has no agent above it, because its parent ended
-    /// and launchd is its parent now. It belongs to the agent of the leader of its group while
-    /// that leader lives, as a job of its own: only a process or its parent puts the process
-    /// into a group. An orphan in a group with no leader belongs to no agent, and so does each
-    /// other process with no agent above it.
+    /// and launchd is its parent now. It belongs to the agent above the leader of its group
+    /// while that leader lives, as a job of its own: the agent started the leader, and only a
+    /// process or its parent puts the process into a group. An orphan belongs to no agent in a
+    /// group with no leader, and in a group that an agent leads: a shell can make that group
+    /// and put other programs into it before it starts the agent. Each other process with no
+    /// agent above it belongs to no agent.
     static func owner(
         of p: ProcessInfoRecord, in byPid: [Int32: ProcessInfoRecord], program: (Int32) -> Program
     ) -> (agent: ProcessInfoRecord, child: Int32)? {
         if let found = above(p.pid, in: byPid, program: program) { return found }
-        guard p.ppid == 1, p.pid != p.pgid, let leader = byPid[p.pgid] else { return nil }
-        switch program(leader.pid) {
-        case .agent: return (leader, p.pid)
-        case .other: return above(leader.pid, in: byPid, program: program).map { ($0.agent, p.pid) }
-        case .unknown: return nil
-        }
+        guard p.ppid == 1, p.pid != p.pgid, let leader = byPid[p.pgid], leader.pgid == p.pgid,
+              program(leader.pid) == .other else { return nil }
+        return above(leader.pid, in: byPid, program: program).map { ($0.agent, p.pid) }
     }
 
     /// The processes of group `pgid` that are below `pids`, are not in `pids`, and are neither

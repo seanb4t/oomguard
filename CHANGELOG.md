@@ -11,7 +11,7 @@ The first release of the fork [seanb4t/oomguard](https://github.com/seanb4t/oomg
 - Each process belongs to the nearest agent above it. A process group gets one signal only
   if all of its processes belong to the same agent, and the guard checks that again just
   before the kill. Every other group is signaled process by process. An orphan stays in the
-  job of the leader of its group while that leader lives.
+  job of the leader of its group while that leader lives and is no agent.
 - A failed reading of the room for swap starts no kill. The room is then unknown, the log says
   so, and `status.json` gives `headroom_bytes` as `null`.
 - The service log (stdout) names a job by its leader. The command line of a job is only in

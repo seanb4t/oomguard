@@ -300,14 +300,21 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         #expect(fake.signaledGroups(SIGKILL) == [401])
     }
 
-    @Test func anOrphanInTheGroupOfItsAgentIsAJobOfThatAgent() throws {
+    @Test func anOrphanInTheGroupThatAnAgentLeadsBelongsToNoAgent() {
         let processes = [
             proc(300, ppid: 1, pgid: 300, "2.1.296"),
-            proc(350, ppid: 1, pgid: 300, "codegraph-worker", gb: 30),
+            proc(350, ppid: 1, pgid: 300, "helper", gb: 30),  // a wrapper started it, and then became the agent
         ]
-        let job = try #require(build(processes).first)
-        #expect(job.members == [350])
-        #expect(job.agent?.pid == 300)
+        #expect(build(processes).isEmpty)
+    }
+
+    @Test func anOrphanBelongsToNoAgentWhenTheLeaderOfItsGroupMovedAway() {
+        let processes = [
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(401, ppid: 300, pgid: 500, "zsh"),  // it has the number of the group, and is in another group
+            proc(410, ppid: 1, pgid: 401, "Python", gb: 30),
+        ]
+        #expect(build(processes).isEmpty)
     }
 
     @Test func anOrphanInAGroupWithNoLeaderBelongsToNoAgent() {
