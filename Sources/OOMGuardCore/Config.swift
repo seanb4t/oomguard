@@ -123,9 +123,13 @@ public struct ConfigError: Error, CustomStringConvertible {
 }
 
 extension Config {
-    /// Loads `path`, or the defaults when the file does not exist.
-    public static func load(path: String) throws -> Config {
-        guard FileManager.default.fileExists(atPath: path) else { return Config() }
+    /// Loads `path`. A missing file gives the defaults, or an error when `mustExist` says
+    /// that the user named the path.
+    public static func load(path: String, mustExist: Bool = false) throws -> Config {
+        guard FileManager.default.fileExists(atPath: path) else {
+            if mustExist { throw ConfigError(description: "\(path): no such config file") }
+            return Config()
+        }
         let text = try String(contentsOfFile: path, encoding: .utf8)
         do {
             return try Config(toml: parseTOML(text))
