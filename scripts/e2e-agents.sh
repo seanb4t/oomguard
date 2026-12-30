@@ -23,6 +23,13 @@ trap cleanup EXIT
 fail() { echo "FAIL: $1"; cat "$WORK"/*.log 2>/dev/null || true; exit 1; }
 running() { pgrep -f "^$POOL $1 " >/dev/null; }
 gone() { for _ in $(seq 80); do running "$1" || return 0; sleep 0.1; done; return 1; }
+filled() {
+    for _ in $(seq 80); do
+        [ "$(pgrep -f "^$POOL $1 " | xargs ps -o rss= -p 2>/dev/null | awk '{ s += $1 } END { print int(s / 1024) }')" -ge "$2" ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
 
 # usage: pool TAG PROCESSES MB [split]; split puts every worker in its own process group
 cat > "$WORK/pool.c" <<'EOF2'
@@ -95,15 +102,18 @@ sleep 0.5
 gone codex || fail "a Codex job survived"
 echo '{"tool_use_id":"call_e2e"}' | "$OOMGUARD" codex-hook | grep -q "additionalContext.*over 0.35GB" || fail "Codex is not told why"
 
-detach CLAUDECODE=1 /usr/bin/perl -e "$DETACH" "$POOL" first 1 280
-detach CLAUDECODE=1 /usr/bin/perl -e "$DETACH" "$POOL" second 1 300
-gone second || fail "jobs over the total survived"
-running first || fail "the smaller job was killed too"
+# The bigger job is full before the smaller one starts, so it is the biggest at every sample.
+detach CLAUDECODE=1 /usr/bin/perl -e "$DETACH" "$POOL" bigger 1 300
+filled bigger 300 || fail "the bigger job did not fill its memory"
+detach CLAUDECODE=1 /usr/bin/perl -e "$DETACH" "$POOL" smaller 1 280
+gone bigger || fail "jobs over the total survived"
+running smaller || fail "the smaller job was killed too"
 grep -q "KILL .*agent jobs use .* together, over 0.5GB" "$WORK/guard.log" || fail "the total limit is not in the log"
 
-pkill -KILL -f "^$POOL first " || true
+pkill -KILL -f "^$POOL smaller " || true
 bash -c 'exec -a claude bash -c "set -m; \"$1\" near 1 300 & wait; true"' _ "$POOL" 2>/dev/null &
-sleep 3
+for _ in $(seq 80); do grep -qs "claude: .*$POOL near" "$WORK/told" && break; sleep 0.1; done
+sleep 1.5  # three more samples, which must not repeat it
 grep "claude: .*close to being killed.*$POOL near" "$WORK/told" | wc -l | grep -qw 1 || fail "the agent was not told once that its job is near the limit"
 running near || fail "a job under its limit was killed"
 
