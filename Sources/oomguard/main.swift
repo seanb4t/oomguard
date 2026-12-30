@@ -147,7 +147,7 @@ case "status":
     let s = System.signals()
     print("compressor:    \(Int(s.occupancy * 100))% full (segments \(Int(s.segments * 100))%, pages \(Int(s.pages * 100))%); "
           + "the kernel gives up at 98%, oomguard kills at \(Int(config.killOccupancy * 100))%")
-    print("swap:          \(gb(s.swapUsed)) used, \(gb(s.headroom)) of headroom; oomguard kills under \(config.killHeadroomGB)GB")
+    print("swap:          \(gb(s.swapUsed)) used, \(s.headroom.map(gb) ?? "an unknown amount") of headroom; oomguard kills under \(config.killHeadroomGB)GB")
     let tight = s.pressure > .normal || Double(s.level) <= config.tightFreeRAM * 100
     print("pressure:      \(s.pressure), \(s.level)% of memory free (kern.memorystatus_level); "
           + (tight ? "memory is tight: compressor triggers are live" : "compressor triggers wait for free memory under \(percent(config.tightFreeRAM)) or raised pressure"))

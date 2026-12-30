@@ -10,6 +10,10 @@
   pane, and through the `on_agent_job` hook.
 - When any trigger kills a job that a coding agent started, the reason is also written to the job's
   standard error, if that is a file.
+- When the room for swap cannot be read (a failed `statfs` of the VM volume or a failed
+  `vm.swapusage`), the swap headroom triggers and the warning stay off, where a failed reading
+  used to count as a full disk and fire on each sample. The log says once that the room is unknown
+  and once that it is back, `samples.tsv` leaves `headroom_gb` empty, and `status` says so.
 
 Thanks to Sean Brandt ([@seanb4t](https://github.com/seanb4t)), who wrote these changes in the seanb4t/oomguard fork:
 
