@@ -39,14 +39,12 @@ term_seconds = 0              # 0: SIGKILL at once. N: SIGTERM first, SIGKILL af
 [agents]
 # Only a job that a coding agent started can be killed, and the agent itself never gets a signal.
 # An agent is a process whose program path, as the kernel reports it, matches one of these
-# regexes. The defaults are Claude Code's native install and a program file named codex. Anchor
-# them to your own install, for example with "^/Users/you/\\.local/share" at the start.
-# `oomguard status` shows which jobs the patterns find.
-paths = [
-  "/claude/versions/[^/]+$",
-  "/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
-  "/codex$",
-]
+# regexes. The defaults are Claude Code's native install in your home directory and the Homebrew
+# cask of Codex; `oomguard config` prints them. Write each pattern with the whole path from the
+# root: a pattern such as "/codex$" makes an agent of any program with that file name.
+# `oomguard status` shows which jobs the patterns find. A process whose program path the kernel
+# does not give (its file was deleted) is spared like an agent.
+# paths = ["^/Users/you/\\.local/share/claude/versions/[^/]+$"]
 enabled = true                # at the warning stage, run the on_agent_job hook for the biggest job
 
 [notify]

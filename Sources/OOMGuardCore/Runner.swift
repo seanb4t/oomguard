@@ -65,21 +65,23 @@ public final class Runner {
         Jobs.build(
             processes: machine.processes(), ownPgid: ownPgid,
             minBytes: minBytes ?? UInt64(config.minSizeGB * 1_073_741_824), rules: rules,
-            isAgent: agentFinder().isAgent, arguments: machine.arguments)
+            program: agentFinder().program, arguments: machine.arguments)
     }
 
     func agentFinder() -> AgentFinder { AgentFinder(patterns: rules.agents, path: machine.path) }
 
-    /// What a kill of `job` can signal now. An agent gets no signal, and a group that holds an
-    /// agent is never signaled as a whole. The check runs again here, because a process of the
-    /// job can become an agent between the scan and the kill.
+    /// What a kill of `job` can signal now. An agent gets no signal, and neither does a process
+    /// whose program is unknown. A group is signaled as a whole only if the guard can list it
+    /// and each of its processes is known to be no agent. The check runs again here, because a
+    /// process of the job can become an agent between the scan and the kill.
     func target(of job: Job) -> Target? {
         let finder = agentFinder()
         if let members = job.members {
-            let allowed = members.filter { !finder.isAgent($0) }
+            let allowed = members.filter { finder.program($0) == .other }
             return allowed.isEmpty ? nil : .processes(allowed)
         }
-        return machine.groupMembers(job.pgid).contains(where: finder.isAgent) ? nil : .group(job.pgid)
+        let group = machine.groupMembers(job.pgid)
+        return !group.isEmpty && group.allSatisfy({ finder.program($0) == .other }) ? .group(job.pgid) : nil
     }
 
     func send(_ signal: Int32, to target: Target) {
@@ -126,14 +128,14 @@ public final class Runner {
             return
         }
         guard var target = target(of: job) else {
-            log("NO KILL of \(describe(job)): a coding agent is in it now; the next sample looks again [\(state)]")
+            log("NO KILL of \(describe(job)): it is gone, or a process in it can be a coding agent; the next sample looks again [\(state)]")
             return
         }
         // Stop the job growing before anything else: stopping is instant and needs no memory.
         send(SIGSTOP, to: target)
         if case .processes(let stopped) = target {
             // A process can fork between the scan and its stop. Its new children are in the job too.
-            let late = Jobs.descendants(of: stopped, pgid: job.pgid, processes: machine.processes(), isAgent: agentFinder().isAgent)
+            let late = Jobs.descendants(of: stopped, pgid: job.pgid, processes: machine.processes(), program: agentFinder().program)
             send(SIGSTOP, to: .processes(late))
             target = .processes(stopped + late)
         }

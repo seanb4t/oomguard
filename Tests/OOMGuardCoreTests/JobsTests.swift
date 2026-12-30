@@ -35,14 +35,26 @@ let argv: [Int32: [String]] = [
 let claudePath = "/Users/dev/.local/share/claude/versions/bundles/2.1.296@2e91923ba1d1.458a5791/claude.app/Contents/MacOS/claude"
 let codexPath = "/opt/homebrew/Caskroom/codex/0.180.0/bin/codex"
 
-func finder(_ paths: [Int32: String], _ config: Config = Config()) -> AgentFinder {
-    AgentFinder(patterns: Rules(config).agents) { paths[$0] }
+/// A config whose agents are the Claude Code and the Codex of the user "dev".
+func devConfig() -> Config {
+    var config = Config()
+    config.agentPaths = [
+        "^/Users/dev/\\.local/share/claude/versions/[^/]+$",
+        "^/Users/dev/\\.local/share/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
+        "^/opt/homebrew/Caskroom/codex/[^/]+/bin/codex$",
+    ]
+    return config
 }
 
-func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB: Double = 2,
-           paths: [Int32: String] = [300: claudePath]) -> [Job] {
+/// A process with no entry in `paths` runs an ordinary program. One in `unreadable` has no path.
+func finder(_ paths: [Int32: String], _ config: Config = devConfig(), unreadable: Set<Int32> = []) -> AgentFinder {
+    AgentFinder(patterns: Rules(config).agents) { unreadable.contains($0) ? nil : paths[$0] ?? "/usr/bin/tool" }
+}
+
+func build(_ processes: [ProcessInfoRecord], _ config: Config = devConfig(), minGB: Double = 2,
+           paths: [Int32: String] = [300: claudePath], unreadable: Set<Int32> = []) -> [Job] {
     Jobs.build(processes: processes, ownPgid: 1, minBytes: UInt64(minGB * Double(GB)), rules: Rules(config),
-               isAgent: finder(paths, config).isAgent) { argv[$0] ?? [] }
+               program: finder(paths, config, unreadable: unreadable).program) { argv[$0] ?? [] }
 }
 
 @Test func groupsWorkerPoolIntoOneJobUnderTheAgent() throws {
@@ -57,15 +69,15 @@ func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB:
 }
 
 @Test func preferAvoidAndNeverReorderCandidates() {
-    var config = Config()
+    var config = devConfig()
     config.avoid = ["make_dataset"]
     #expect(build(crash, config).map(\.pgid) == [500, 401])  // avoided job goes last despite its size
 
-    config = Config()
+    config = devConfig()
     config.prefer = ["cargo"]
     #expect(build(crash, config).first?.pgid == 500)
 
-    config = Config()
+    config = devConfig()
     config.never = ["^gtimeout$"]
     #expect(build(crash, config).map(\.pgid) == [500])
 }
@@ -80,7 +92,7 @@ func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB:
 
 @Test func ownGroupIsNeverACandidate() {
     let processes = [proc(5, ppid: 1, pgid: 5, "2.1.296"), proc(10, ppid: 5, pgid: 10, "oomguard-dev", gb: 3)]
-    let jobs = Jobs.build(processes: processes, ownPgid: 10, minBytes: 0, rules: Rules(Config()),
-                          isAgent: finder([5: claudePath]).isAgent) { _ in [] }
+    let jobs = Jobs.build(processes: processes, ownPgid: 10, minBytes: 0, rules: Rules(devConfig()),
+                          program: finder([5: claudePath]).program) { _ in [] }
     #expect(jobs.isEmpty)
 }

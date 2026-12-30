@@ -45,12 +45,16 @@ public enum System {
         let filled = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
         guard filled > 0 else { return [] }
         return pids.prefix(Int(filled)).compactMap { pid in
-            guard pid > 0, let info = bsdInfo(pid), info.pbi_uid == uid else { return nil }
+            // A zombie holds no memory and takes no signal.
+            guard pid > 0, let info = bsdInfo(pid), info.pbi_uid == uid, info.pbi_status != zombie else { return nil }
             return ProcessInfoRecord(
                 pid: pid, ppid: Int32(info.pbi_ppid), pgid: Int32(info.pbi_pgid), uid: info.pbi_uid,
                 name: name(info), tty: ttyName(info.e_tdev), footprint: footprint(pid))
         }
     }
+
+    /// pbi_status of a process that ended and that its parent did not collect yet (SZOMB).
+    static let zombie: UInt32 = 5
 
     static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
@@ -84,12 +88,15 @@ public enum System {
         return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
     }
 
-    /// The processes that are in process group `pgid` now.
+    /// The live processes that are in process group `pgid` now. Empty if the group is gone or
+    /// cannot be read.
     public static func groupMembers(_ pgid: Int32) -> [Int32] {
         var pids = [Int32](repeating: 0, count: 4096)
         let count = pids.withUnsafeMutableBytes { proc_listpgrppids(pgid, $0.baseAddress, Int32($0.count)) }
         guard count > 0 else { return [] }
-        return pids.prefix(min(Int(count), pids.count)).filter { $0 > 0 }
+        return pids.prefix(min(Int(count), pids.count)).filter { pid in
+            pid > 0 && bsdInfo(pid).map { $0.pbi_status != zombie } ?? false
+        }
     }
 
     /// argv of `pid`, via KERN_PROCARGS2. Empty if unreadable.

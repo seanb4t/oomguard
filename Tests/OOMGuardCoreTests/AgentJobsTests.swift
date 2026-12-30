@@ -6,7 +6,12 @@ import Testing
 /// A process table that a test makes up, and a record of the signals that a kill sends to it.
 final class FakeMachine {
     var table: [ProcessInfoRecord]
+    /// The program paths of the agents. Every other process runs an ordinary program.
     var paths: [Int32: String]
+    /// Processes whose program path the kernel does not give.
+    var unreadable: Set<Int32> = []
+    /// False: the kernel lists no process group.
+    var listsGroups = true
     var sent: [Sent] = []
     /// The programs that the runner started: each one is the path and the arguments.
     var launched: [[String]] = []
@@ -26,8 +31,10 @@ final class FakeMachine {
 
     var machine: Machine {
         Machine(
-            processes: { self.table }, path: { self.paths[$0] }, arguments: { _ in [] },
-            groupMembers: { pgid in self.table.filter { $0.pgid == pgid }.map(\.pid) },
+            processes: { self.table },
+            path: { self.unreadable.contains($0) ? nil : self.paths[$0] ?? "/usr/bin/tool" },
+            arguments: { _ in [] },
+            groupMembers: { pgid in self.listsGroups ? self.table.filter { $0.pgid == pgid }.map(\.pid) : [] },
             send: { id, group, signal in
                 guard signal != 0 else { return false }  // a probe: every process is gone at once
                 let sent = Sent(id: id, group: group, signal: signal)
@@ -44,7 +51,7 @@ final class FakeMachine {
 
 /// A runner on a made-up machine. It notifies nobody and keeps its files in `directory`.
 func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> Void = { _ in }) -> Runner {
-    var config = Config()
+    var config = devConfig()
     config.notifications = false
     change(&config)
     let runner = Runner(config: config, directory: directory)
@@ -74,7 +81,8 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
     @Test func aProcessNameIsNotEnoughToBeAnAgent() {
         let processes = [proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "python3", gb: 3)]
         #expect(build(processes, paths: [300: "/tmp/claude"]).isEmpty)
-        #expect(build(processes, paths: [300: "/tmp/claude/versions/bundles/x/claude.app/Contents/MacOS/other"]).isEmpty)
+        #expect(build(processes, paths: [300: "/tmp" + claudePath]).isEmpty)
+        #expect(build(processes, paths: [300: "/tmp/codex"]).isEmpty)
         #expect(build(processes, paths: [300: claudePath]).map(\.pgid) == [400])
         #expect(build(processes, paths: [300: "/Users/dev/.local/share/claude/versions/2.1.296"]).map(\.pgid) == [400])
         #expect(build(processes, paths: [300: codexPath]).map(\.pgid) == [400])
@@ -196,6 +204,80 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
 
         #expect(fake.signaled(SIGSTOP) == [301, 305])
         #expect(fake.signaled(SIGKILL) == [301, 305])
+    }
+
+    @Test func theDefaultPatternsHoldTheWholePath() {
+        let home = NSHomeDirectory()
+        let finder = AgentFinder(patterns: Rules(Config()).agents) { pid in
+            [
+                1: home + "/.local/share/claude/versions/2.1.296",
+                2: home + "/.local/share/claude/versions/bundles/2.1.296@2e91923ba1d1.458a5791/claude.app/Contents/MacOS/claude",
+                3: codexPath,
+                4: "/tmp" + home + "/.local/share/claude/versions/2.1.296",
+                5: "/tmp/codex",
+                6: home + "/.local/share/claude/versions/2.1.296/extra",
+            ][pid]
+        }
+        #expect((1...3).allSatisfy { finder.program($0) == .agent })
+        #expect((4...6).allSatisfy { finder.program($0) == .other })
+        #expect(finder.program(7) == .unknown)
+    }
+
+    @Test func aProcessWithAnUnknownProgramIsSparedLikeAnAgent() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh"),
+            proc(401, ppid: 400, pgid: 400, "2.1.290", gb: 0.4),   // an agent whose program file an update deleted
+            proc(402, ppid: 400, pgid: 400, "python3", gb: 30),
+            proc(600, ppid: 1, pgid: 600, "2.1.290", gb: 0.4),     // one more, with no known agent above it
+            proc(601, ppid: 600, pgid: 601, "python3", gb: 40),    // its job: nothing known started it
+        ], paths: [300: claudePath])
+        fake.unreadable = [401, 600]
+        let runner = runner(fake, directory: directory)
+
+        let jobs = runner.candidates()
+        #expect(jobs.map(\.members) == [[400, 402]])
+        #expect(jobs.first?.agent?.pid == 300)
+        runner.kill(try #require(jobs.first), reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.signaled(SIGKILL) == [400, 402])
+        #expect(fake.sent.allSatisfy { !$0.group && $0.id != 401 })
+    }
+
+    @Test func aGroupWhoseProcessBecameUnknownAfterTheScanGetsNoSignal() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh", gb: 30),
+            proc(401, ppid: 400, pgid: 400, "tool"),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+        let job = try #require(runner.candidates().first)
+        #expect(job.members == nil)
+
+        fake.unreadable = [401]
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.sent.isEmpty)
+    }
+
+    @Test func aGroupThatTheKernelDoesNotListGetsNoSignal() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh", gb: 30),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+        let job = try #require(runner.candidates().first)
+
+        fake.listsGroups = false
+        runner.kill(job, reasons: "test", immediate: true, sample: sample())
+
+        #expect(fake.sent.isEmpty)
     }
 
     @Test func aBadAgentPatternIsAConfigError() {

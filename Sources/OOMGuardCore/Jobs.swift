@@ -56,23 +56,36 @@ public struct Rules: Sendable {
     }
 }
 
+/// What the guard knows about the program of a process.
+public enum Program: Sendable {
+    /// Its path matches a pattern of `agents.paths`.
+    case agent
+    /// Its path matches no pattern.
+    case other
+    /// The kernel gives no path, for example after an update deleted the program file. Such a
+    /// process can be an agent, so it gets no signal, and it is the agent of no job.
+    case unknown
+}
+
 /// Tells which processes are coding agents: those whose program path matches a pattern of
 /// `agents.paths`. It remembers its answers, so make a new one for each scan.
 public final class AgentFinder {
     let patterns: [NSRegularExpression]
     let path: (Int32) -> String?
-    var answers: [Int32: Bool] = [:]
+    var answers: [Int32: Program] = [:]
 
     public init(patterns: [NSRegularExpression], path: @escaping (Int32) -> String?) {
         self.patterns = patterns
         self.path = path
     }
 
-    public func isAgent(_ pid: Int32) -> Bool {
+    public func program(_ pid: Int32) -> Program {
         if let answer = answers[pid] { return answer }
-        let answer = path(pid).map { text in
-            patterns.contains { $0.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
-        } ?? false
+        var answer = Program.unknown
+        if let text = path(pid) {
+            let matches = patterns.contains { $0.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
+            answer = matches ? .agent : .other
+        }
         answers[pid] = answer
         return answer
     }
@@ -87,10 +100,11 @@ public enum Jobs {
     /// agent. A group that holds an agent is split, because a signal to the group would reach
     /// the agent: each child of such an agent is one job with the processes below it in the
     /// group, and the processes of the group that are below none of its agents are one more
-    /// job. `arguments` is only called for jobs that are big enough.
+    /// job. A process whose program is unknown is spared like an agent, and it is in no job.
+    /// `arguments` is only called for jobs that are big enough.
     public static func build(
         processes: [ProcessInfoRecord], ownPgid: Int32, minBytes: UInt64, rules: Rules,
-        isAgent: (Int32) -> Bool, arguments: (Int32) -> [String]
+        program: (Int32) -> Program, arguments: (Int32) -> [String]
     ) -> [Job] {
         let byPid = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         var groups: [Int32: [ProcessInfoRecord]] = [:]
@@ -102,7 +116,7 @@ public enum Jobs {
             var current = byPid[pid]?.ppid
             var hops = 0
             while let parent = current, parent > 1, let record = byPid[parent], hops < 64 {
-                if isAgent(parent) { return (record, child) }
+                if program(parent) == .agent { return (record, child) }
                 child = parent
                 current = record.ppid
                 hops += 1
@@ -126,14 +140,14 @@ public enum Jobs {
 
         for (pgid, group) in groups {
             guard group.reduce(UInt64(0), { $0 + $1.footprint }) >= minBytes else { continue }
-            let agentsInside = Set(group.map(\.pid).filter(isAgent))
-            if agentsInside.isEmpty {
+            if group.allSatisfy({ program($0.pid) == .other }) {
                 add(group, pgid: pgid, lead: group.first { $0.pid == pgid }, agent: nil, wholeGroup: true)
                 continue
             }
+            let agentsInside = Set(group.map(\.pid).filter { program($0) == .agent })
             var below: [Int32: (agent: ProcessInfoRecord, members: [ProcessInfoRecord])] = [:]
             var rest: [ProcessInfoRecord] = []
-            for p in group where !agentsInside.contains(p.pid) {
+            for p in group where program(p.pid) == .other {
                 if let (agent, child) = above(p.pid), agentsInside.contains(agent.pid) {
                     below[child, default: (agent, [])].members.append(p)
                 } else {
@@ -148,17 +162,17 @@ public enum Jobs {
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
     }
 
-    /// The processes of group `pgid` that are below `pids`, are not in `pids` and are no agent:
-    /// what a process forked between the scan and its stop.
+    /// The processes of group `pgid` that are below `pids`, are not in `pids`, and are neither
+    /// an agent nor unknown: what a process forked between the scan and its stop.
     public static func descendants(
-        of pids: [Int32], pgid: Int32, processes: [ProcessInfoRecord], isAgent: (Int32) -> Bool
+        of pids: [Int32], pgid: Int32, processes: [ProcessInfoRecord], program: (Int32) -> Program
     ) -> [Int32] {
         var known = Set(pids)
         var found: [Int32] = []
         var grew = true
         while grew {
             grew = false
-            for p in processes where p.pgid == pgid && !known.contains(p.pid) && known.contains(p.ppid) && !isAgent(p.pid) {
+            for p in processes where p.pgid == pgid && !known.contains(p.pid) && known.contains(p.ppid) && program(p.pid) == .other {
                 known.insert(p.pid)
                 found.append(p.pid)
                 grew = true

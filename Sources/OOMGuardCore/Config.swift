@@ -86,14 +86,18 @@ public struct Config: Equatable, Sendable {
         "^(Finder|Dock|SystemUIServer|loginwindow|WindowManager|ControlCenter)$", "^oomguard$",
     ]
 
-    /// Claude Code's native install, which runs from ~/.local/share/claude/versions/<version>
-    /// or from an app bundle below versions/bundles, and a program file named codex. A process
-    /// name is not used: any process can take one.
-    public static let defaultAgentPaths = [
-        "/claude/versions/[^/]+$",
-        "/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
-        "/codex$",
-    ]
+    /// Claude Code's native install in the home directory, which runs from
+    /// .local/share/claude/versions/<version> or from an app bundle below versions/bundles,
+    /// and the Homebrew cask of Codex. Each pattern holds the whole path from the root: a
+    /// program that only has the right file name is no agent, and neither is a process name.
+    public static var defaultAgentPaths: [String] {
+        let home = NSRegularExpression.escapedPattern(for: NSHomeDirectory())
+        return [
+            "^\(home)/\\.local/share/claude/versions/[^/]+$",
+            "^\(home)/\\.local/share/claude/versions/bundles/[^/]+/claude\\.app/Contents/MacOS/claude$",
+            "^(/opt/homebrew|/usr/local)/Caskroom/codex/[^/]+/bin/codex$",
+        ]
+    }
 
     /// Where samples and events are kept.
     public static var stateDirectory: String {
