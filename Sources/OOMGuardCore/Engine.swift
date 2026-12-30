@@ -49,6 +49,8 @@ public struct Engine: Sendable {
     var warnedAt = -Double.infinity
     var agentToldAt: [Int32: Double] = [:]
     var settleUntil = -Double.infinity
+    /// Dry run only: when each job over an agent limit was reported.
+    var limitReportedAt: [Int32: Double] = [:]
     var reportedNoVictim = false
     var lastPressure: PressureLevel = .normal
 
@@ -67,7 +69,39 @@ public struct Engine: Sendable {
         let tripped: (Sample) -> Bool
     }
 
+    /// The kill that the agent limits call for, given the agents' jobs, biggest first. They count
+    /// what agents use, not how full the Mac is, so they act before memory is tight.
+    public mutating func overAgentLimit(_ jobs: [Job], at time: Double) -> Action? {
+        guard let biggest = jobs.first, let reasons = agentLimitPassed(jobs, biggest: biggest) else { return nil }
+        if config.dryRun {  // the job lives on, and would be reported at every sample
+            guard time - (limitReportedAt[biggest.pgid] ?? -.infinity) >= Engine.rewarnSeconds else { return nil }
+            limitReportedAt[biggest.pgid] = time
+        }
+        settle(after: biggest, at: time)
+        return .kill(biggest, reasons: reasons, immediate: false)
+    }
+
+    func agentLimitPassed(_ jobs: [Job], biggest: Job) -> String? {
+        func over(_ bytes: UInt64, _ limitGB: Double) -> Bool { limitGB > 0 && Double(bytes) > limitGB * 1_073_741_824 }
+        if over(biggest.bytes, config.agentJobMaxGB) {
+            return "agent job over \(config.agentJobMaxGB)GB"
+        }
+        let total = jobs.reduce(0) { $0 + $1.bytes }
+        guard over(total, config.agentTotalMaxGB) else { return nil }
+        return "agent jobs use \(gb(total)) together, over \(config.agentTotalMaxGB)GB"
+    }
+
+    /// Readings from before a kill say nothing about the memory it freed.
+    mutating func settle(after job: Job, at time: Double) {
+        strikes.removeAll()
+        history.removeAll()  // measure the fill rate afresh after the kill
+        settleUntil = time + config.settleSeconds
+        agentToldAt[job.pgid] = nil
+        reportedNoVictim = false
+    }
+
     var arms: [Arm] {
+        if config.agentsOnly { return [] }
         let gb = 1_073_741_824.0
         var arms = [
             Arm(name: "occupancy >= \(percent(config.killOccupancyNow))", strikesNeeded: 1) { $0.tight && $0.signals.occupancy >= config.killOccupancyNow },
@@ -86,6 +120,7 @@ public struct Engine: Sendable {
     }
 
     func warnReasons(_ s: Sample) -> [String] {
+        if config.agentsOnly { return [] }
         let warnHeadroom = config.warnHeadroomGB > 0 ? config.warnHeadroomGB * 1_073_741_824 : Double(s.signals.ram)
         var reasons: [String] = []
         if s.tight && s.signals.occupancy >= config.warnOccupancy { reasons.append("compressor \(percent(s.signals.occupancy)) full") }
@@ -118,17 +153,14 @@ public struct Engine: Sendable {
         }
         let reasons = warnReasons(sample)
         let elevated = !fired.isEmpty || !reasons.isEmpty || signals.pressure > .normal || signals.occupancy >= 0.3
-        let top = elevated ? victim() : nil
+        let top = elevated && !config.agentsOnly ? victim() : nil
 
         if !fired.isEmpty {
             strikes.removeAll()
             let why = fired.map(\.name).joined(separator: ", ")
             if let job = top {
                 actions.append(.kill(job, reasons: why, immediate: fired.contains { $0.strikesNeeded <= 1 }))
-                history.removeAll()  // measure the fill rate afresh after the kill
-                settleUntil = signals.time + config.settleSeconds
-                agentToldAt[job.pgid] = nil
-                reportedNoVictim = false
+                settle(after: job, at: signals.time)
             } else if !reportedNoVictim {
                 actions.append(.log("\(why), but no job is over \(config.minSizeGB)GB; nothing to kill"))
                 reportedNoVictim = true

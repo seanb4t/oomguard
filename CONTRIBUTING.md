@@ -3,6 +3,7 @@
 ```sh
 make test          # unit tests (Swift Testing)
 scripts/e2e.sh     # real signals, tmux and hooks against a throwaway 3GB job (needs tmux and clang)
+scripts/e2e-agents.sh  # the agent limits, against small throwaway jobs (needs clang)
 make build         # release binary in .build/release/oomguard
 ```
 

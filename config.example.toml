@@ -39,6 +39,9 @@ term_seconds = 0              # 0: SIGKILL at once. N: SIGTERM first, SIGKILL af
 [agents]
 enabled = true                # at the warning stage, tell the coding agent that started the biggest job
 names = ["claude", "codex"]   # agent executables, matched against argv[0] and process name
+only = false                  # true: watch only what these agents started; the triggers above are off
+job_max_gb = 0                # kill a command an agent started when it passes this; 0 is off
+total_max_gb = 0              # kill the biggest one when all of them together pass this; 0 is off
 tmux = ""                     # tmux binary; empty searches /opt/homebrew/bin, /usr/local/bin, /usr/bin
 # message = "..."             # typed into the agent's tmux pane; {size} {command} {pgid}
 

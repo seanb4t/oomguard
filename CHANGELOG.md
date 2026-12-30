@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `agents.job_max_gb` and `agents.total_max_gb` limit what coding agents start, whatever the rest of
+  the Mac is doing; `agents.only` turns every other trigger off. Orphans are recognised by their
+  environment, and the agent is told why: in the command's output for Claude Code, through
+  `oomguard codex-hook` for Codex.
+
 Thanks to Sean Brandt ([@seanb4t](https://github.com/seanb4t)), who wrote these changes in the seanb4t/oomguard fork:
 
 - The state directory and its files are readable only by their owner, because command lines can hold

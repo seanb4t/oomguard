@@ -18,6 +18,15 @@ public struct Job: Equatable, Sendable {
     public let command: String
     public var tier: Tier
     public var agent: Agent?
+    /// What to signal, as `kill` takes it: a negative number is a process group, a positive one a
+    /// single process whose group is not all the job's. Empty means the group `pgid`.
+    public var targets: [Int32] = []
+    /// Found by `startedByAgents`, which does not resolve `agent`: an orphan's is unknown.
+    public var startedByAgent = false
+    /// A process of the job that was running when it was found; the group's leader may be long gone.
+    public var livePid: Int32?
+    /// The Codex tool call that ran this job, if one did.
+    public var toolCall: String?
 
     /// Kill order, like oom_score_adj collapsed to three bands.
     public enum Tier: Int, Comparable, Sendable {
@@ -63,14 +72,19 @@ public enum Jobs {
         for (pgid, group) in members {
             let bytes = group.reduce(UInt64(0)) { $0 + $1.footprint }
             guard bytes >= minBytes else { continue }
-            let leader = group.first { $0.pid == pgid } ?? group.max { $0.footprint < $1.footprint }!
+            let leader = leader(of: group, pgid: pgid)
             let argv = arguments(leader.pid)
             let command = argv.isEmpty ? leader.name : argv.joined(separator: " ")
             guard let tier = rules.tier(leader: leader.name, command: command) else { continue }
             jobs.append(Job(pgid: pgid, bytes: bytes, processes: group.count, leader: leader.name,
-                            command: command, tier: tier, agent: nil))
+                            command: command, tier: tier, agent: nil, livePid: leader.pid))
         }
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
+    }
+
+    /// The process that speaks for a group in the rules: its leader or, once that has exited, the biggest.
+    static func leader(of group: [ProcessInfoRecord], pgid: Int32) -> ProcessInfoRecord {
+        group.first { $0.pid == pgid } ?? group.max { $0.footprint < $1.footprint }!
     }
 
     /// The nearest ancestor of the job's leader that is a coding agent.

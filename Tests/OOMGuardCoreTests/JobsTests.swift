@@ -1,3 +1,5 @@
+import Darwin
+import Foundation
 import Testing
 @testable import OOMGuardCore
 
@@ -69,4 +71,142 @@ func build(_ processes: [ProcessInfoRecord], _ config: Config = Config(), minGB:
 @Test func ownGroupIsNeverACandidate() {
     let processes = [proc(10, ppid: 1, pgid: 10, "oomguard-dev", gb: 3)]
     #expect(Jobs.build(processes: processes, ownPgid: 10, minBytes: 0, rules: Rules(Config())) { _ in [] }.isEmpty)
+}
+
+// MARK: jobs started by agents
+
+/// 2026-12-25, a 24GB Mac: a script run by a Claude Code session started eight ~2GB Python
+/// processes at once. macOS killed 3,400 idle daemons and suspended apps, but no worker.
+let session: [ProcessInfoRecord] = [
+    proc(300, ppid: 50, pgid: 300, "claude", gb: 0.2),
+    proc(400, ppid: 300, pgid: 400, "zsh"),
+    proc(401, ppid: 400, pgid: 400, "bash"),
+    proc(50, ppid: 1, pgid: 50, "Claude", gb: 1),
+    proc(900, ppid: 1, pgid: 900, "WeChat", gb: 20),
+] + (0..<8).map { proc(410 + $0, ppid: 401, pgid: 400, "python3.13", gb: 2) }
+
+func agentJobs(_ processes: [ProcessInfoRecord], _ config: Config = Config(), marked: Set<Int32> = []) -> [Job] {
+    Jobs.startedByAgents(processes: processes, ownPgid: 1, rules: Rules(config), names: ["claude", "codex"],
+                         launch: { Launch(executable: argv[$0.pid]?.first ?? "", markedByAgent: marked.contains($0.pid)) },
+                         arguments: { argv[$0] ?? [] })
+}
+
+@Test func onlyWhatAnAgentStartedIsAnAgentJob() throws {
+    let jobs = agentJobs(session)
+    let job = try #require(jobs.first)
+    #expect(jobs.count == 1)  // not the bigger app, the agent, or the agent's own group
+    #expect(job.pgid == 400)
+    #expect(job.processes == 10)
+    #expect(job.leader == "python3.13")
+}
+
+@Test func aCommandIncludesDescendantsInOtherGroups() throws {
+    let processes = session + [proc(500, ppid: 401, pgid: 500, "worker", gb: 3), proc(501, ppid: 500, pgid: 501, "worker", gb: 3)]
+    let job = try #require(agentJobs(processes).first)
+    #expect(job.targets == [-501, -500, -400])
+    #expect(job.bytes > 22 * GB)
+}
+
+@Test func orphansAreFoundByTheirEnvironment() {
+    let orphans = [proc(600, ppid: 1, pgid: 600, "python3.13", gb: 5), proc(700, ppid: 1, pgid: 700, "python3.13", gb: 5)]
+    #expect(agentJobs(orphans, marked: [600]).map(\.pgid) == [600])
+
+    let leaderless = [proc(601, ppid: 1, pgid: 600, "worker", gb: 1), proc(602, ppid: 1, pgid: 600, "worker", gb: 2)]
+    #expect(agentJobs(leaderless, marked: [601, 602]).map(\.livePid) == [602])
+}
+
+@Test func anAgentStartedByAnAgentIsNotAJobButItsCommandsAre() {
+    let nested = [
+        proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+        proc(401, ppid: 400, pgid: 400, "codex", gb: 8), proc(402, ppid: 401, pgid: 402, "make", gb: 2),
+    ]
+    #expect(agentJobs(nested, marked: [400, 401, 402]).map(\.targets) == [[-402]])
+}
+
+@Test func neverRulesApplyToAgentJobs() {
+    var config = Config()
+    config.never = ["^zsh$"]
+    #expect(agentJobs(session, config).isEmpty)
+}
+
+@Test func readsTheLaunchOfARealProcess() {
+    let launch = System.launch(getpid())
+    #expect(launch.executable == CommandLine.arguments.first)
+    let strings = System.startStrings(getpid())
+    #expect(strings.arguments == CommandLine.arguments)
+    #expect(strings.environment.contains { $0.hasPrefix("PATH=") })
+}
+
+@Test func whatSharesAGroupWithAnAgentIsKilledByProcess() {
+    // `claude -p ... | big-job`, run by an outer agent: neither agent nor the shell may be hit.
+    let pipeline = [
+        proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+        proc(401, ppid: 400, pgid: 400, "claude"), proc(402, ppid: 400, pgid: 400, "big-job", gb: 8),
+        proc(403, ppid: 402, pgid: 400, "worker", gb: 4),
+    ]
+    let jobs = agentJobs(pipeline)
+    #expect(jobs.map(\.targets) == [[402, 403]])
+    #expect(jobs.map(\.pgid) == [402])  // never the agent's group, not even in the log or the hooks
+}
+
+@Test func anAgentsServerAndItsHelperAreOneJobWithoutTheAgent() {
+    // The MCP server (301) shares the agent's group; its runaway helper has a group of its own.
+    let processes = session.filter { $0.pgid != 400 }
+        + [proc(301, ppid: 300, pgid: 300, "node"), proc(302, ppid: 301, pgid: 302, "indexer", gb: 40)]
+    #expect(agentJobs(processes).map(\.targets) == [[-302, 301]])
+}
+
+@Test func aPipelineTypedByTheUserIsNotAnAgentJob() {
+    let typed = [
+        proc(200, ppid: 1, pgid: 200, "zsh"), proc(300, ppid: 200, pgid: 300, "claude"),
+        proc(301, ppid: 200, pgid: 300, "big-job", gb: 8),
+    ]
+    #expect(agentJobs(typed).isEmpty)
+}
+
+@Test func anOrphanDoesNotClaimTheRestOfItsGroup() {
+    // `claude -p ... | big-job`, typed by the user; the agent has exited and left a helper behind.
+    let group = [proc(301, ppid: 200, pgid: 300, "big-job", gb: 8), proc(302, ppid: 1, pgid: 300, "helper")]
+    #expect(agentJobs(group, marked: [302]).map(\.targets) == [[302]])
+}
+
+@Test func anOrphansChildrenBelongToItEvenWithoutTheVariables() {
+    let family = [proc(600, ppid: 1, pgid: 600, "python3.13"), proc(601, ppid: 600, pgid: 601, "worker", gb: 4),
+                  proc(602, ppid: 600, pgid: 602, "worker", gb: 4)]
+    #expect(agentJobs(family, marked: [600]).map(\.targets) == [[-602, -601, -600]])
+}
+
+@Test func aLeaderlessGroupIsJudgedByItsBiggestProcess() {
+    var config = Config()
+    config.never = ["^protected$"]
+    let group = [proc(601, ppid: 1, pgid: 600, "helper"), proc(602, ppid: 1, pgid: 600, "protected", gb: 8)]
+    #expect(agentJobs(group, config, marked: [601, 602]).isEmpty)
+    #expect(agentJobs(group.reversed(), config, marked: [601, 602]).isEmpty)
+}
+
+@Test func aCommandThatStartsAnAgentIsStillAJob() {
+    let harness = [
+        proc(300, ppid: 1, pgid: 300, "claude"), proc(400, ppid: 300, pgid: 400, "zsh"),
+        proc(401, ppid: 400, pgid: 400, "python3.13", gb: 30), proc(402, ppid: 401, pgid: 400, "claude"),
+    ]
+    #expect(agentJobs(harness).map(\.targets) == [[401]])  // neither agent, nor the outer one's shell
+}
+
+@Test func panesOfATmuxServerStartedByAnAgentAreTheUsers() {
+    let panes = [
+        proc(100, ppid: 1, pgid: 100, "tmux"), proc(200, ppid: 100, pgid: 200, "fish"),
+        proc(201, ppid: 200, pgid: 201, "typed", gb: 8), proc(300, ppid: 200, pgid: 300, "claude"),
+        proc(400, ppid: 300, pgid: 400, "started", gb: 2), proc(500, ppid: 1, pgid: 500, "orphan", gb: 1),
+    ]
+    #expect(agentJobs(panes, marked: [100, 200, 201, 300, 400, 500]).map(\.targets) == [[-400], [-500]])
+}
+
+@Test func killNotesReachOnlyTheToolCallThatWasKilled() throws {
+    let id = "call_test\(getpid())"
+    KillNotes.leave("too big", toolCall: id)
+    #expect(KillNotes.answer(hookInput: Data(#"{"tool_use_id":"call_other"}"#.utf8)) == nil)
+    let input = Data(#"{"tool_use_id":"\#(id)"}"#.utf8)
+    #expect(try #require(KillNotes.answer(hookInput: input)).contains(#""additionalContext":"too big""#))
+    #expect(KillNotes.answer(hookInput: input) == nil)  // told once
+    #expect(KillNotes.path("../../etc/passwd") == nil)
 }

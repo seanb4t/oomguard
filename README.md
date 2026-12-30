@@ -91,6 +91,36 @@ and is not inherited, so a worker pool needs each worker started this way.
 Two other things that matter more than any killer: keep free disk space above your RAM size
 (it is your swap ceiling), and limit worker counts to what the machine can hold.
 
+## Limit only what coding agents start
+
+The triggers above ask whether the Mac is running out of memory. You can also give coding agents a
+memory budget and leave everything else alone:
+
+```toml
+[agents]
+only = true          # nothing but agent jobs is ever killed; the system-wide triggers are off
+job_max_gb = 6       # one command an agent started, with everything it started
+total_max_gb = 10    # all of them together: the biggest goes
+```
+
+- **What counts.** A command run by Claude Code or Codex (`names`) with all its descendants, in
+  whatever process group. A descendant that lost its parent is still recognised, by the environment
+  variables agents set for their commands (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`). Those
+  are ignored inside tmux, screen and zellij, which pass them on to every pane.
+- **What doesn't.** Agents themselves, the shells they run in, and `never` rules. A process group is
+  killed whole only if all of it is the job's; otherwise, as with an MCP server or
+  `claude -p ... | big-job`, only the job's own processes are.
+- **The agent is told.** Claude Code sends a command's stderr to a file, so the reason is written
+  there. Codex reads a pipe; give it this hook in `~/.codex/hooks.json` and trust it in `/hooks`:
+
+  ```json
+  {"hooks": {"PostToolUse": [{"matcher": "^Bash$", "hooks": [
+    {"type": "command", "command": "/opt/homebrew/bin/oomguard codex-hook", "timeout": 5}]}]}}
+  ```
+
+Usage is sampled once a second, so a job can pass its limit briefly. Without `only`, the limits work
+alongside the system-wide triggers.
+
 ## Configure
 
 Optional, at `~/.config/oomguard/config.toml`. Every key and its default is in

@@ -74,3 +74,10 @@ import Testing
     #expect(throws: TOMLError.self) { try parseTOML("dry_run = true\ndry_run = false") }
     #expect(throws: TOMLError.self) { try parseTOML("name = \"unterminated") }
 }
+
+@Test func agentsOnlyNeedsALimit() throws {
+    let config = try Config(toml: parseTOML("[agents]\nonly = true\njob_max_gb = 6\ntotal_max_gb = 10"))
+    #expect(config.agentsOnly && config.agentJobMaxGB == 6 && config.agentTotalMaxGB == 10)
+    #expect(throws: ConfigError.self) { try Config(toml: parseTOML("[agents]\nonly = true")) }
+    #expect(throws: ConfigError.self) { try Config(toml: parseTOML("[agents]\njob_max_gb = -1")) }
+}

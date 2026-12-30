@@ -172,3 +172,63 @@ func simulate(_ config: Config = Config(), seconds: Int, victim: Job? = job(), _
     }
     #expect(try #require(outcome.kills.first).time == 4)
 }
+
+// MARK: agent limits
+
+func victim(_ sizes: [Double], jobMax: Double = 6, totalMax: Double = 10) -> Int32? {
+    var config = Config()
+    config.agentJobMaxGB = jobMax
+    config.agentTotalMaxGB = totalMax
+    let jobs = sizes.enumerated().map { job(Int32($0.offset), gb: $0.element) }
+    var engine = Engine(config: config)
+    guard case .kill(let job, _, _)? = engine.overAgentLimit(jobs, at: 1000) else { return nil }
+    return job.pgid
+}
+
+@Test func agentLimitsKillTheBiggestJobOnlyWhenPassed() {
+    #expect(victim([6.1]) == 0)
+    #expect(victim([6, 4]) == nil)     // exactly at both limits
+    #expect(victim([4, 3.5, 3]) == 0)  // no job is over 6GB, together they pass 10GB
+    #expect(victim([]) == nil)
+    #expect(victim([50], jobMax: 0, totalMax: 0) == nil)
+    #expect(victim([50], jobMax: 0) == 0)
+}
+
+@Test func anAgentLimitKillLetsMemorySettleBeforeAnyOtherKill() {
+    func kills(agentKill: Bool) -> Int {
+        var config = Config()
+        config.agentTotalMaxGB = 10
+        var engine = Engine(config: config)
+        var kills = 0
+        for second in 0..<4 {  // within settle_seconds
+            let actions = engine.step(reading(Double(second), occupancy: 0.9)) { job() }.actions
+            kills += actions.filter { if case .kill = $0 { true } else { false } }.count
+            if second == 0, agentKill { #expect(engine.overAgentLimit([job(7, gb: 11)], at: 1000) != nil) }
+        }
+        return kills
+    }
+    #expect(kills(agentKill: false) > 0)
+    #expect(kills(agentKill: true) == 0)
+}
+
+@Test func aDryRunReportsAJobOverItsLimitOnce() {
+    var config = Config()
+    config.agentJobMaxGB = 6
+    func reports() -> Int {
+        var engine = Engine(config: config)
+        return (0..<60).filter { engine.overAgentLimit([job(7, gb: 8)], at: Double($0)) != nil }.count
+    }
+    #expect(reports() == 60)  // a real kill that failed is tried again
+    config.dryRun = true
+    #expect(reports() == 1)
+}
+
+@Test func agentsOnlySilencesEverySystemWideTrigger() {
+    var config = Config()
+    config.agentsOnly = true
+    config.agentJobMaxGB = 6
+    let outcome = simulate(config, seconds: 60) { t in reading(t, occupancy: 0.97, pressure: .critical, headroomGB: 1) }
+    #expect(outcome.kills.isEmpty)
+    #expect(outcome.warns == 0)
+    #expect(outcome.victimLookups == 0)
+}
