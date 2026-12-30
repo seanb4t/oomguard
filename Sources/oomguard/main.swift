@@ -224,6 +224,7 @@ case "config":
     agents.only:               \(config.agentsOnly)
     agents.job_max_gb:         \(config.agentJobMaxGB == 0 ? "off" : String(config.agentJobMaxGB))
     agents.total_max_gb:       \(config.agentTotalMaxGB == 0 ? "off" : String(config.agentTotalMaxGB))
+    agents.warn_at:            \(config.agentWarnAt == 0 ? "off" : percent(config.agentWarnAt))
     notifications:             \(config.notifications)
     recorder:                  \(config.recorderEnabled ? "\(Config.stateDirectory), up to \(Int(config.recorderMaxMB))MB" : "off")
     jetsam_band:               \(config.jetsamBand == 0 ? "unchanged" : String(config.jetsamBand))

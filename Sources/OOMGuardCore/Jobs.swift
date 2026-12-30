@@ -21,7 +21,7 @@ public struct Job: Equatable, Sendable {
     /// What to signal, as `kill` takes it: a negative number is a process group, a positive one a
     /// single process whose group is not all the job's. Empty means the group `pgid`.
     public var targets: [Int32] = []
-    /// Found by `startedByAgents`, which does not resolve `agent`: an orphan's is unknown.
+    /// Found by `startedByAgents`. Its `agent` is nil if it is an orphan.
     public var startedByAgent = false
     /// A process of the job that was running when it was found; the group's leader may be long gone.
     public var livePid: Int32?

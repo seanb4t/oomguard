@@ -223,6 +223,50 @@ func victim(_ sizes: [Double], jobMax: Double = 6, totalMax: Double = 10) -> Int
     #expect(reports() == 1)
 }
 
+/// The jobs whose agents are told, one sample a second, for sizes that depend on the time.
+func limitWarnings(_ config: Config = Config(), seconds: Int = 1, _ sizes: (Int) -> [Double]) -> [Int32] {
+    var config = config
+    config.agentsOnly = true
+    config.agentJobMaxGB = 6
+    config.agentTotalMaxGB = 10
+    var engine = Engine(config: config)
+    return (0..<seconds).compactMap { second in
+        let jobs = sizes(second).enumerated().map { job(Int32($0.offset), gb: $0.element, agent: Agent(pid: 1, name: "claude", tty: nil)) }
+        guard case .messageAgent(let job, _?)? = engine.nearAgentLimit(jobs, at: Double(second)) else { return nil }
+        return job.pgid
+    }
+}
+
+@Test func anAgentIsToldWhenItsJobNearsALimit() {
+    #expect(limitWarnings { _ in [4.7] } == [])
+    #expect(limitWarnings { _ in [4.9] } == [0])
+    #expect(limitWarnings { _ in [6.1] } == [])         // too late: that is a kill
+    #expect(limitWarnings { _ in [4, 3, 2] } == [0])    // 9GB of 10GB together: the biggest is next to go
+    #expect(limitWarnings { _ in [4, 3, 0.5] } == [])
+    var off = Config()
+    off.agentWarnAt = 0
+    #expect(limitWarnings(off) { _ in [5] } == [])
+    off = Config()
+    off.agentsEnabled = false
+    #expect(limitWarnings(off) { _ in [5] } == [])
+}
+
+@Test func eachJobNearALimitIsWorthOneMessage() {
+    #expect(limitWarnings(seconds: 3600) { _ in [5] } == [0])
+    #expect(limitWarnings(seconds: 300) { [$0 % 2 == 0 ? 5 : 4] } == [0])     // hovering around 80%
+    #expect(limitWarnings(seconds: 10) { _ in [4.9, 4.85] } == [0, 1])          // both, one per sample
+    #expect(limitWarnings(seconds: 2000) { [(100..<1000).contains($0) ? 1 : 5] } == [0, 0])
+}
+
+@Test func anOrphanNearALimitDoesNotHideAJobWhoseAgentIsKnown() {
+    var config = Config()
+    config.agentJobMaxGB = 6
+    var engine = Engine(config: config)
+    let jobs = [job(1, gb: 5.5), job(2, gb: 5, agent: Agent(pid: 1, name: "claude", tty: nil))]
+    guard case .messageAgent(let told, _)? = engine.nearAgentLimit(jobs, at: 0) else { Issue.record("nobody told"); return }
+    #expect(told.pgid == 2)
+}
+
 @Test func agentsOnlySilencesEverySystemWideTrigger() {
     var config = Config()
     config.agentsOnly = true

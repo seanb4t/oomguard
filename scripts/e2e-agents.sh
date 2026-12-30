@@ -9,7 +9,8 @@
 #   3. two jobs under job_max_gb but over total_max_gb together: one is killed
 #   4. a job in the same process group as an agent is killed, the agent and its shell are not
 #   5. a Codex tool call that was killed is explained to Codex's hook
-#   6. a bigger process that no agent started is never touched
+#   6. an agent whose job is near its limit is told once, and the job lives
+#   7. a bigger process that no agent started is never touched
 set -euo pipefail
 
 OOMGUARD=${OOMGUARD:-$(cd "$(dirname "$0")/.." && pwd)/.build/debug/oomguard}
@@ -49,6 +50,8 @@ total_max_gb = 0.5
 term_seconds = 0.5
 [notify]
 enabled = false
+[hooks]
+on_agent_job = "echo \"\$OOMGUARD_AGENT_NAME: \$OOMGUARD_MESSAGE\" >> $WORK/told"
 EOF2
 # Leaves its own process group and its parent, with exactly the environment given.
 detach() { env -i "$@" 2>>"$WORK/detached.log" & wait $!; }
@@ -98,7 +101,13 @@ gone second || fail "jobs over the total survived"
 running first || fail "the smaller job was killed too"
 grep -q "KILL .*agent jobs use .* together, over 0.5GB" "$WORK/guard.log" || fail "the total limit is not in the log"
 
+pkill -KILL -f "^$POOL first " || true
+bash -c 'exec -a claude bash -c "set -m; \"$1\" near 1 300 & wait; true"' _ "$POOL" 2>/dev/null &
+sleep 3
+grep "claude: .*close to being killed.*$POOL near" "$WORK/told" | wc -l | grep -qw 1 || fail "the agent was not told once that its job is near the limit"
+running near || fail "a job under its limit was killed"
+
 running bystander || fail "a process no agent started was killed"
 [ "$(grep -c KILL "$WORK/guard.log")" = 7 ] || fail "expected 7 kills"
 echo "PASS: job limit with workers in three groups, a job beside an agent, orphans, total limit, reasons"
-echo "      for Claude Code and Codex, and a bigger process that no agent started was left alone"
+echo "      for Claude Code and Codex, a warning near the limit, and a bigger process that no agent started was left alone"

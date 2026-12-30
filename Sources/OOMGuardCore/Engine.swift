@@ -4,8 +4,9 @@ public enum Action: Equatable, Sendable {
     case log(String)
     /// Tell the user memory is getting tight, and why. The job is the would-be victim, if any.
     case warn(Job?, reasons: String)
-    /// Tell the coding agent that owns this job to fix it while there is still time.
-    case messageAgent(Job)
+    /// Tell the coding agent that owns this job to fix it while there is still time: before the
+    /// Mac runs out of memory or, if `nearLimit` says which, before the job passes an agent limit.
+    case messageAgent(Job, nearLimit: String? = nil)
     /// Kill the job. `immediate` means an emergency trigger fired: SIGKILL, no hooks first.
     case kill(Job, reasons: String, immediate: Bool)
 }
@@ -51,6 +52,8 @@ public struct Engine: Sendable {
     var settleUntil = -Double.infinity
     /// Dry run only: when each job over an agent limit was reported.
     var limitReportedAt: [Int32: Double] = [:]
+    /// When the agent was told that this job is near a limit.
+    var limitWarnedAt: [Int32: Double] = [:]
     var reportedNoVictim = false
     var lastPressure: PressureLevel = .normal
 
@@ -89,6 +92,28 @@ public struct Engine: Sendable {
         let total = jobs.reduce(0) { $0 + $1.bytes }
         guard over(total, config.agentTotalMaxGB) else { return nil }
         return "agent jobs use \(gb(total)) together, over \(config.agentTotalMaxGB)GB"
+    }
+
+    /// The message due to an agent whose job is near a limit but not over it. Each job is worth one
+    /// message; it can earn another only by dropping back and staying quiet for a while.
+    public mutating func nearAgentLimit(_ jobs: [Job], at time: Double) -> Action? {
+        guard config.agentsEnabled, config.agentWarnAt > 0 else { return nil }
+        func near(_ bytes: UInt64, _ limitGB: Double) -> Bool {
+            let limit = limitGB * 1_073_741_824
+            return limit > 0 && Double(bytes) >= config.agentWarnAt * limit && Double(bytes) <= limit
+        }
+        var due: [(job: Job, limit: String)] = jobs.filter { near($0.bytes, config.agentJobMaxGB) }
+            .map { ($0, "the limit for one job is \(config.agentJobMaxGB)GB") }
+        let total = jobs.reduce(0) { $0 + $1.bytes }
+        if let biggest = jobs.first, near(total, config.agentTotalMaxGB), !due.contains(where: { $0.job.pgid == biggest.pgid }) {
+            due.append((biggest, "all agents' jobs use \(gb(total)) of the \(config.agentTotalMaxGB)GB they share, and this is the biggest"))
+        }
+        limitWarnedAt = limitWarnedAt.filter { pgid, told in
+            time - told < Engine.rewarnSeconds || due.contains { $0.job.pgid == pgid }
+        }
+        guard let next = due.first(where: { $0.job.agent != nil && limitWarnedAt[$0.job.pgid] == nil }) else { return nil }
+        limitWarnedAt[next.job.pgid] = time
+        return .messageAgent(next.job, nearLimit: next.limit)
     }
 
     /// Readings from before a kill say nothing about the memory it freed.

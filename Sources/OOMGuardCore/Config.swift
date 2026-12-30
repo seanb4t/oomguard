@@ -64,6 +64,8 @@ public struct Config: Equatable, Sendable {
     public var agentJobMaxGB: Double = 0
     /// Kill the biggest agent job when all of them together pass this. 0 disables.
     public var agentTotalMaxGB: Double = 0
+    /// Tell the owning agent when its job reaches this fraction of a limit. 0 disables.
+    public var agentWarnAt: Double = 0.8
     /// Typed into the agent's tmux pane at the warning stage. Placeholders: {size} {command} {pgid}.
     public var agentMessage = Config.defaultAgentMessage
     /// tmux binary; empty means search the usual Homebrew and system locations.
@@ -195,6 +197,7 @@ extension Config {
         agentsOnly = try bool("agents.only", agentsOnly)
         agentJobMaxGB = try number("agents.job_max_gb", agentJobMaxGB)
         agentTotalMaxGB = try number("agents.total_max_gb", agentTotalMaxGB)
+        agentWarnAt = try number("agents.warn_at", agentWarnAt)
         agentMessage = try string("agents.message", agentMessage)
         tmuxPath = try string("agents.tmux", tmuxPath)
         notifications = try bool("notify.enabled", notifications)
@@ -225,6 +228,9 @@ extension Config {
                              ("tight_free_ram", tightFreeRAM)]
         where !(0...1).contains(value) {
             throw ConfigError(description: "trigger.\(name) must be a fraction between 0 and 1")
+        }
+        guard (0...1).contains(agentWarnAt) else {
+            throw ConfigError(description: "agents.warn_at must be a fraction between 0 and 1")
         }
         guard jetsamBand == 0 || (30...210).contains(jetsamBand) else {
             throw ConfigError(description: "guard.jetsam_band must be 0 or between 30 and 210")

@@ -51,7 +51,12 @@ public final class Runner {
             let eventful = !tick.actions.isEmpty
             recorder.record(tick.sample, top: tick.top, durable: eventful)
             for action in tick.actions { perform(action, sample: tick.sample) }
-            if config.limitsAgents, let action = engine.overAgentLimit(agentJobs(), at: tick.sample.signals.time) { perform(action, sample: tick.sample) }
+            if config.limitsAgents {
+                let jobs = agentJobs(), time = tick.sample.signals.time
+                if let action = engine.overAgentLimit(jobs, at: time) ?? engine.nearAgentLimit(jobs, at: time) {
+                    perform(action, sample: tick.sample)
+                }
+            }
         }
     }
 
@@ -96,15 +101,16 @@ public final class Runner {
             log("WARN \(reasons)" + (job.map { "; biggest job \(describe($0))" } ?? ""))
             notify("Memory is getting tight (\(reasons))." + (job.map { " Biggest job: \(short($0)), \(gb($0.bytes))." } ?? ""))
             if let job { hook(config.onWarn, event: "warn", job: job) }
-        case .messageAgent(let job):
+        case .messageAgent(let job, let nearLimit):
             guard let agent = job.agent else { return }
+            let message = nearLimit.map { limitMessage(job, limit: $0) } ?? agentMessage(job)
             let pane = agent.tty.flatMap(tmuxPane)
-            log("AGENT \(agent.name) pid \(agent.pid) owns \(describe(job)); "
+            log("AGENT \(agent.name) pid \(agent.pid) owns \(describe(job))" + (nearLimit.map { " [near a limit: \($0)]" } ?? "") + "; "
                 + (pane.map { "messaging tmux pane \($0)" } ?? "not in tmux, hook only"))
-            if let pane { sendToPane(pane, message: agentMessage(job)) }
+            if let pane { sendToPane(pane, message: message) }
             hook(config.onAgentJob, event: "agent_job", job: job, extra: [
                 "OOMGUARD_AGENT_PID": String(agent.pid), "OOMGUARD_AGENT_NAME": agent.name,
-                "OOMGUARD_TMUX_PANE": pane ?? "", "OOMGUARD_MESSAGE": agentMessage(job),
+                "OOMGUARD_TMUX_PANE": pane ?? "", "OOMGUARD_MESSAGE": message,
             ])
         case .kill(let job, let reasons, let immediate):
             kill(job, reasons: reasons, immediate: immediate, sample: sample)
@@ -174,6 +180,12 @@ public final class Runner {
             .replacingOccurrences(of: "{pgid}", with: String(job.pgid))
     }
 
+    func limitMessage(_ job: Job, limit: String) -> String {
+        "[oomguard] A job you started is using \(gb(job.bytes)) and is close to being killed: \(limit). The job "
+            + "(process group \(job.pgid)): \(job.command.prefix(200)). If it will keep growing, stop it or cut its memory "
+            + "use now (fewer workers, smaller batches)."
+    }
+
     var tmux: String? {
         let candidates = config.tmuxPath.isEmpty ? ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"] : [config.tmuxPath]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -191,7 +203,9 @@ public final class Runner {
 
     func sendToPane(_ pane: String, message: String) {
         guard let tmux else { return }
-        _ = shell(tmux, ["send-keys", "-t", pane, "-l", message])
+        // A line break in the job's command line would submit half a message.
+        let line = String(message.map { $0.isNewline || $0 == "\t" ? " " : $0 })
+        _ = shell(tmux, ["send-keys", "-t", pane, "-l", line])
         Thread.sleep(forTimeInterval: 0.3)
         _ = shell(tmux, ["send-keys", "-t", pane, "Enter"])
     }

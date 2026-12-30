@@ -6,6 +6,10 @@
   the Mac is doing; `agents.only` turns every other trigger off. Orphans are recognised by their
   environment, and the agent is told why: in the command's output for Claude Code, through
   `oomguard codex-hook` for Codex.
+- An agent whose job reaches 80% of one of those limits (`agents.warn_at`) is told so in its tmux
+  pane, and through the `on_agent_job` hook.
+- When any trigger kills a job that a coding agent started, the reason is also written to the job's
+  standard error, if that is a file.
 
 ## 0.2.1 (2026-10-25)
 
