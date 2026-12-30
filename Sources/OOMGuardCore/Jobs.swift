@@ -96,11 +96,14 @@ public enum Jobs {
     /// `minBytes` big, largest kill-candidate first. A job with no agent above it is never a
     /// candidate, whatever its size.
     ///
-    /// A process group with no agent in it is one job, and the agent above its leader is its
-    /// agent. A group that holds an agent is split, because a signal to the group would reach
-    /// the agent: each child of such an agent is one job with the processes below it in the
-    /// group, and the processes of the group that are below none of its agents are one more
-    /// job. A process whose program is unknown is spared like an agent, and it is in no job.
+    /// Each process belongs to the nearest agent above it, and a process with no agent above
+    /// it is in no job. A process group is one job only if all of its processes belong to the
+    /// same agent: the leader of a group does not decide that, because a process can join a
+    /// group that another program started. Every other group is split, because a signal to the
+    /// group would reach an agent or a process of the user: each child of an agent of the
+    /// group is one job with the processes below it in the group, and the processes of the
+    /// group that belong to one agent outside it are one more job. A process whose program is
+    /// unknown is spared like an agent, and it is in no job.
     /// `arguments` is only called for jobs that are big enough.
     public static func build(
         processes: [ProcessInfoRecord], ownPgid: Int32, minBytes: UInt64, rules: Rules,
@@ -125,11 +128,11 @@ public enum Jobs {
         }
 
         var jobs: [Job] = []
-        /// Adds `members` as one job if it is big enough, has an agent above it and no rule spares it.
-        func add(_ members: [ProcessInfoRecord], pgid: Int32, lead: ProcessInfoRecord?, agent: ProcessInfoRecord?, wholeGroup: Bool) {
+        /// Adds `members` as one job of `agent` if it is big enough and no rule spares it.
+        /// Without `lead`, the biggest member gives the job its name.
+        func add(_ members: [ProcessInfoRecord], pgid: Int32, lead: ProcessInfoRecord?, agent: ProcessInfoRecord, wholeGroup: Bool) {
             let bytes = members.reduce(UInt64(0)) { $0 + $1.footprint }
-            guard bytes >= minBytes, let leader = lead ?? members.max(by: { $0.footprint < $1.footprint }),
-                  let agent = agent ?? above(leader.pid)?.agent else { return }
+            guard bytes >= minBytes, let leader = lead ?? members.max(by: { $0.footprint < $1.footprint }) else { return }
             let argv = arguments(leader.pid)
             let command = argv.isEmpty ? leader.name : argv.joined(separator: " ")
             guard let tier = rules.tier(leader: leader.name, command: command) else { return }
@@ -140,24 +143,29 @@ public enum Jobs {
 
         for (pgid, group) in groups {
             guard group.reduce(UInt64(0), { $0 + $1.footprint }) >= minBytes else { continue }
-            if group.allSatisfy({ program($0.pid) == .other }) {
-                add(group, pgid: pgid, lead: group.first { $0.pid == pgid }, agent: nil, wholeGroup: true)
-                continue
-            }
             let agentsInside = Set(group.map(\.pid).filter { program($0) == .agent })
+            /// The jobs of the group: by the child of an agent of the group, and by an agent outside it.
             var below: [Int32: (agent: ProcessInfoRecord, members: [ProcessInfoRecord])] = [:]
-            var rest: [ProcessInfoRecord] = []
+            var outside: [Int32: (agent: ProcessInfoRecord, members: [ProcessInfoRecord])] = [:]
             for p in group where program(p.pid) == .other {
-                if let (agent, child) = above(p.pid), agentsInside.contains(agent.pid) {
+                guard let (agent, child) = above(p.pid) else { continue }
+                if agentsInside.contains(agent.pid) {
                     below[child, default: (agent, [])].members.append(p)
                 } else {
-                    rest.append(p)
+                    outside[agent.pid, default: (agent, [])].members.append(p)
                 }
+            }
+            // One signal to the group is right only if each of its processes is in the same job.
+            if below.isEmpty, outside.count == 1, let only = outside.values.first, only.members.count == group.count {
+                add(group, pgid: pgid, lead: group.first { $0.pid == pgid }, agent: only.agent, wholeGroup: true)
+                continue
             }
             for (child, entry) in below {
                 add(entry.members, pgid: pgid, lead: entry.members.first { $0.pid == child }, agent: entry.agent, wholeGroup: false)
             }
-            add(rest, pgid: pgid, lead: rest.first { $0.pid == pgid }, agent: nil, wholeGroup: false)
+            for entry in outside.values {
+                add(entry.members, pgid: pgid, lead: entry.members.first { $0.pid == pgid }, agent: entry.agent, wholeGroup: false)
+            }
         }
         return jobs.sorted { ($0.tier, $0.bytes) > ($1.tier, $1.bytes) }
     }

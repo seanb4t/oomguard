@@ -98,3 +98,14 @@ This file, the note at the top of the README, the parts of the README that the p
 changed, and the entry for 0.3.0 in the changelog.
 
 Upstream: not offered. It is about the fork.
+
+## Give each process to the agent above it
+
+The guard took a process group for one job and asked only its leader which agent started it.
+When the leader had ended, the biggest process answered for the group. A job of an agent that
+joined a group of the user's own programs then made the whole group a target. The fork asks
+each process. A group gets one signal only when all of its processes are below the same agent.
+In every other group, the guard signals the processes below an agent one by one, and a process
+with no agent above it gets no signal.
+
+Upstream: fork only. It builds on the agent rules of the fork.

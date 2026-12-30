@@ -209,6 +209,55 @@ func runner(_ fake: FakeMachine, directory: String, _ change: (inout Config) -> 
         #expect(fake.signaled(SIGKILL) == [301, 305])
     }
 
+    @Test func aJobThatJoinsAGroupOfTheUserDiesAlone() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(901, ppid: 1, pgid: 900, "Browser Helper", gb: 2),  // the leader 900 of its group ended
+            proc(902, ppid: 1, pgid: 900, "Browser Helper", gb: 2),
+            proc(400, ppid: 300, pgid: 900, "python3", gb: 30),      // joined the group, and is its biggest process
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+
+        let job = try #require(runner.candidates().first)
+        #expect(runner.candidates().count == 1)
+        #expect(job.members == [400])
+        #expect(job.agent?.pid == 300)
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
+
+        #expect(fake.signaled(SIGKILL) == [400])
+        #expect(fake.sent.allSatisfy { !$0.group && $0.id == 400 })
+    }
+
+    @Test func aJobThatJoinsAGroupOfTheUserIsStillAJob() {
+        let processes = [
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(900, ppid: 1, pgid: 900, "Browser", gb: 2),
+            proc(400, ppid: 300, pgid: 900, "python3", gb: 30),
+        ]
+        #expect(build(processes).map(\.members) == [[400]])
+    }
+
+    @Test func aProcessWithNoAgentAboveItIsSparedInTheGroupOfAJob() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let fake = FakeMachine([
+            proc(300, ppid: 1, pgid: 300, "2.1.296"),
+            proc(400, ppid: 300, pgid: 400, "zsh"),
+            proc(401, ppid: 400, pgid: 400, "python3", gb: 30),
+            proc(950, ppid: 1, pgid: 400, "Browser Helper", gb: 2),
+        ], paths: [300: claudePath])
+        let runner = runner(fake, directory: directory)
+
+        let job = try #require(runner.candidates().first)
+        #expect(job.members == [400, 401])
+        runner.kill(job, reasons: "test", immediate: true, cause: someCause, sample: sample())
+
+        #expect(fake.signaled(SIGKILL) == [400, 401])
+        #expect(fake.sent.allSatisfy { !$0.group && $0.id != 950 })
+    }
+
     @Test func theDefaultPatternsHoldTheWholePath() {
         let home = NSHomeDirectory()
         let finder = AgentFinder(patterns: Rules(Config()).agents) { pid in
